@@ -142,3 +142,7 @@ button { cursor: pointer; }
 .items li { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--panel); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
 .items li > div { min-width: 0; overflow-wrap: anywhere; }
 .items li button { flex: none; }
+.profile select { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); }
+.profile .row input[type="time"] { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); }
+.small { font-size: 13px; }
+.sheet .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }

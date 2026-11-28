@@ -8,10 +8,14 @@ import {
   deleteNote,
   deleteReminder,
   formatLocal,
+  getReminderRepeats,
   listNotes,
   listUpcomingReminders,
   NoDatabaseError,
+  REPEATS,
+  setReminderRepeat,
   updateProfile,
+  type Repeat,
   type Profile,
 } from "./store";
 
@@ -53,7 +57,12 @@ export const TOOL_DECLARATIONS = [
         text: { type: "string", description: "What to remind the user about, phrased as the reminder message." },
         due_at: {
           type: "string",
-          description: "When to send it, ISO 8601 with the user's UTC offset, e.g. 2026-11-28T18:30:00+03:00.",
+          description: "When to send it (the first time, if repeating), ISO 8601 with the user's UTC offset, e.g. 2026-11-28T18:30:00+03:00.",
+        },
+        repeat: {
+          type: "string",
+          enum: ["none", ...REPEATS],
+          description: "Repeat rule: none (default), daily, weekdays (Mon-Fri), weekly or monthly.",
         },
       },
       required: ["text", "due_at"],
@@ -81,6 +90,15 @@ export const TOOL_DECLARATIONS = [
         assistant_name: { type: "string", description: "The assistant's new name." },
         assistant_style: { type: "string", description: "How the assistant should talk, e.g. 'short and funny', 'formal', 'reply in Amharic'." },
         timezone: { type: "string", description: "IANA time zone, e.g. Africa/Nairobi, Africa/Addis_Ababa, Europe/London." },
+        morning_brief_time: {
+          type: "string",
+          description: "Local time for the daily morning message (reminders, weather, news) as HH:MM 24-hour, e.g. 07:00. Empty string turns it off.",
+        },
+        voice_replies: {
+          type: "string",
+          enum: ["auto", "always", "off"],
+          description: "Telegram voice-note replies: auto (only when the user sends a voice message), always, or off.",
+        },
       },
     },
   },
@@ -114,12 +132,25 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
         const chatId = ctx.channel === "telegram" && ctx.chatId ? ctx.chatId : ownerChatId();
         if (!chatId) return { ok: false, error: "No Telegram chat is set up to receive reminders." };
         const r = await addReminder(chatId, String(args.text ?? "").trim(), due);
-        return { ok: true, id: r.id, will_send_at_local_time: formatLocal(due, ctx.profile.timezone), delivered_via: "Telegram" };
+        const repeat = String(args.repeat ?? "none");
+        if ((REPEATS as readonly string[]).includes(repeat)) await setReminderRepeat(r.id, repeat as Repeat);
+        return {
+          ok: true,
+          id: r.id,
+          will_send_at_local_time: formatLocal(due, ctx.profile.timezone),
+          repeat: (REPEATS as readonly string[]).includes(repeat) ? repeat : "none",
+          delivered_via: "Telegram",
+        };
       }
       case "list_reminders": {
-        const list = await listUpcomingReminders();
+        const [list, repeats] = await Promise.all([listUpcomingReminders(), getReminderRepeats()]);
         return {
-          reminders: list.map((r) => ({ id: r.id, text: r.text, when: formatLocal(new Date(r.due_at), ctx.profile.timezone) })),
+          reminders: list.map((r) => ({
+            id: r.id,
+            text: r.text,
+            when: formatLocal(new Date(r.due_at), ctx.profile.timezone),
+            repeat: repeats.get(r.id) ?? "none",
+          })),
         };
       }
       case "cancel_reminder":

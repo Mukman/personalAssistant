@@ -84,6 +84,10 @@ It now opens full-screen from your home screen like any other app. Your web chat
 - **Web search:** "what's the weather in Nairobi today?" (uses Gemini's free Google Search, about 500 searches a day).
 - **Voice, photos and files:** send a voice message, photo, PDF or text file. In the web app use 📎 to attach and 🎤 to speak.
 - **Personality:** "call me Mukk and be more casual", or edit it in the ⚙ panel.
+- **Repeating reminders:** "remind me every Monday at 8am to plan my week" (daily, weekdays, weekly or monthly).
+- **Morning message:** "send me a morning brief at 7:00". Every day it sends today's reminders, the weather and top news.
+- **Voice replies:** send the bot a voice message and it answers with a voice note too. Say "always reply with voice" or "stop voice replies" to change it.
+- **Phone notifications:** in the web app, open ⚙ and tap **Turn on notifications**, and reminders will pop up on your phone too. (On iPhone, add the app to your Home Screen first.)
 
 **Telegram commands**
 
@@ -108,6 +112,7 @@ Add any of these in Vercel (**Settings > Environment Variables**), then redeploy
 | --- | --- |
 | `ASSISTANT_NAME` | The assistant's name, shown in the app and used in replies. |
 | `ASSISTANT_PERSONA` | Tell it about yourself, e.g. `My name is Mukk. I live in Addis Ababa. Keep answers short.` |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Keys for phone notifications. Make them with `npx web-push generate-vapid-keys`. |
 | `GEMINI_MODEL` | A Gemini model to try first. Leave it out: by default the app uses fast free models (`gemini-2.5-flash`, then lighter ones if Google is busy). |
 
 ### Memory, notes, reminders and your profile (free Supabase)

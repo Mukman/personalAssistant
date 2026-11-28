@@ -6,7 +6,8 @@ import { ask, AssistantError, type Attachment } from "@/lib/assistant";
 import { addMessages, clearHistory, getHistory } from "@/lib/memory";
 import { safeEqual } from "@/lib/security";
 import { formatLocal, getProfile, listNotes, listUpcomingReminders } from "@/lib/store";
-import { downloadFile, MAX_DOWNLOAD_BYTES, sendMessage, sendTyping } from "@/lib/telegram";
+import { downloadFile, MAX_DOWNLOAD_BYTES, sendMessage, sendRecording, sendTyping, sendVoice } from "@/lib/telegram";
+import { speak } from "@/lib/tts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -49,6 +50,9 @@ const HELP = [
   "• search the web: \"what's the weather in Nairobi today?\"",
   "• understand voice messages, photos, PDFs and documents",
   "• change my personality: \"call me Mukk and be more casual\"",
+  "• repeat reminders: \"remind me every Monday at 8am to plan my week\"",
+  "• send a morning message: \"send me a morning brief at 7:00\"",
+  "• answer by voice when you send me a voice message (\"always reply with voice\" / \"stop voice replies\")",
   "",
   "Commands:",
   "/memory - what I remember about you",
@@ -181,7 +185,22 @@ export async function POST(req: Request): Promise<Response> {
       { role: "user", content: userText },
       { role: "assistant", content: reply },
     ]);
-    await sendMessage(chatId, reply, msg.message_id);
+
+    // Voice-note reply: when the user spoke to us (auto) or always, if enabled.
+    const voiceMode = (await getProfile()).voice_replies;
+    const wantsVoice = voiceMode === "always" || (voiceMode !== "off" && Boolean(msg.voice || msg.video_note));
+    if (wantsVoice) {
+      await sendRecording(chatId);
+      const mp3 = await speak(reply).catch(() => null);
+      if (mp3) {
+        try {
+          await sendVoice(chatId, mp3, msg.message_id);
+        } catch (err) {
+          console.error("sendVoice failed", err);
+        }
+      }
+    }
+    await sendMessage(chatId, reply, wantsVoice ? undefined : msg.message_id);
   } catch (err) {
     console.error("Telegram handler error", err);
     const friendly =

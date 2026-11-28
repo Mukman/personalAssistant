@@ -22,9 +22,21 @@ export interface Profile {
   assistant_name: string;
   assistant_style: string;
   timezone: string;
+  /** "HH:MM" local time for the daily morning message, or "" for off. */
+  morning_brief_time: string;
+  /** When the bot answers with a voice note: "auto" (when you send voice), "always" or "off". */
+  voice_replies: string;
 }
 
-export const PROFILE_KEYS: (keyof Profile)[] = ["user_name", "about_user", "assistant_name", "assistant_style", "timezone"];
+export const PROFILE_KEYS: (keyof Profile)[] = [
+  "user_name",
+  "about_user",
+  "assistant_name",
+  "assistant_style",
+  "timezone",
+  "morning_brief_time",
+  "voice_replies",
+];
 
 export function defaultProfile(): Profile {
   return {
@@ -33,6 +45,8 @@ export function defaultProfile(): Profile {
     assistant_name: process.env.ASSISTANT_NAME?.trim() || "Assistant",
     assistant_style: "",
     timezone: process.env.TIMEZONE?.trim() || "Africa/Nairobi",
+    morning_brief_time: "",
+    voice_replies: "auto",
   };
 }
 
@@ -66,6 +80,12 @@ export async function updateProfile(changes: Partial<Profile>): Promise<Profile>
     .filter(([k, v]) => (PROFILE_KEYS as string[]).includes(k) && typeof v === "string")
     .map(([key, value]) => ({ key, value: String(value).slice(0, 2000) }));
   if (changes.timezone && !isValidTimeZone(changes.timezone)) throw new Error(`Unknown time zone: ${changes.timezone}`);
+  if (changes.morning_brief_time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(changes.morning_brief_time)) {
+    throw new Error("Morning message time must look like 07:30 (24-hour clock), or be empty to turn it off.");
+  }
+  if (changes.voice_replies && !["auto", "always", "off"].includes(changes.voice_replies)) {
+    throw new Error('Voice replies must be "auto", "always" or "off".');
+  }
   if (rows.length) {
     await db("assistant_settings?on_conflict=key", {
       method: "POST",
@@ -122,6 +142,7 @@ export async function listUpcomingReminders(): Promise<Reminder[]> {
 }
 export async function deleteReminder(id: number): Promise<boolean> {
   requireDb();
+  await deleteSetting(`repeat:${Number(id)}`).catch(() => {});
   const rows = await db<Reminder[]>(`assistant_reminders?id=eq.${Number(id)}`, { method: "DELETE", prefer: "return=representation" });
   return rows.length > 0;
 }
@@ -137,6 +158,54 @@ export async function markReminderSent(id: number): Promise<void> {
     prefer: "return=minimal",
     body: { sent_at: new Date().toISOString() },
   });
+}
+
+// ---- Generic key/value settings (internal state) ----
+export async function getSetting(key: string): Promise<string | null> {
+  const rows = await db<{ value: string }[]>(`assistant_settings?key=eq.${encodeURIComponent(key)}&select=value`);
+  return rows[0]?.value ?? null;
+}
+export async function setSetting(key: string, value: string): Promise<void> {
+  await db("assistant_settings?on_conflict=key", {
+    method: "POST",
+    prefer: "resolution=merge-duplicates,return=minimal",
+    body: { key, value, updated_at: new Date().toISOString() },
+  });
+}
+export async function deleteSetting(key: string): Promise<void> {
+  await db(`assistant_settings?key=eq.${encodeURIComponent(key)}`, { method: "DELETE" });
+}
+
+// ---- Repeating reminders (rule stored as setting "repeat:<id>") ----
+export const REPEATS = ["daily", "weekdays", "weekly", "monthly"] as const;
+export type Repeat = (typeof REPEATS)[number];
+
+export async function setReminderRepeat(id: number, repeat: Repeat): Promise<void> {
+  await setSetting(`repeat:${id}`, repeat);
+}
+export async function getReminderRepeats(): Promise<Map<number, Repeat>> {
+  const out = new Map<number, Repeat>();
+  if (!dbConfigured()) return out;
+  try {
+    const rows = await db<{ key: string; value: string }[]>("assistant_settings?key=like.repeat:*&select=key,value");
+    for (const r of rows) out.set(Number(r.key.slice(7)), r.value as Repeat);
+  } catch (err) {
+    console.error("getReminderRepeats failed", err);
+  }
+  return out;
+}
+
+/** The next time a repeating reminder should fire after `from`, keeping the same local time. */
+export function nextOccurrence(from: Date, repeat: Repeat, tz: string, now = new Date()): Date {
+  const next = new Date(from);
+  const weekday = (d: Date) => new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short" }).format(d);
+  do {
+    if (repeat === "monthly") next.setUTCMonth(next.getUTCMonth() + 1);
+    else if (repeat === "weekly") next.setUTCDate(next.getUTCDate() + 7);
+    else next.setUTCDate(next.getUTCDate() + 1);
+    if (repeat === "weekdays") while (["Sat", "Sun"].includes(weekday(next))) next.setUTCDate(next.getUTCDate() + 1);
+  } while (next.getTime() <= now.getTime());
+  return next;
 }
 
 // ---- Time helpers ----

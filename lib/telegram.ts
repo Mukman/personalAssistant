@@ -94,3 +94,19 @@ export async function downloadFile(fileId: string): Promise<{ data: string; path
   const buf = Buffer.from(await res.arrayBuffer());
   return { data: buf.toString("base64"), path };
 }
+
+/** Send an MP3 as a Telegram voice note. */
+export async function sendVoice(chatId: number | string, mp3: Buffer, replyTo?: number): Promise<void> {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  form.append("voice", new Blob([new Uint8Array(mp3)], { type: "audio/mpeg" }), "reply.mp3");
+  if (replyTo) form.append("reply_parameters", JSON.stringify({ message_id: replyTo, allow_sending_without_reply: true }));
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendVoice`, { method: "POST", body: form });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; description?: string };
+  if (!res.ok || !data.ok) throw new Error(`Telegram sendVoice failed: ${res.status} ${data.description ?? ""}`);
+}
+
+export async function sendRecording(chatId: number | string): Promise<void> {
+  await call("sendChatAction", { chat_id: chatId, action: "record_voice" }).catch(() => {});
+}

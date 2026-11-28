@@ -5,6 +5,7 @@ import {
   deleteNote,
   deleteReminder,
   getProfile,
+  getReminderRepeats,
   listNotes,
   listUpcomingReminders,
   updateProfile,
@@ -18,7 +19,13 @@ const unauthorized = () => Response.json({ error: "Wrong password." }, { status:
 
 export async function GET(req: Request): Promise<Response> {
   if (!isAppAuthorized(req)) return unauthorized();
-  const [profile, notes, reminders] = await Promise.all([getProfile(), listNotes(200), listUpcomingReminders()]);
+  const [profile, notes, list, repeats] = await Promise.all([
+    getProfile(),
+    listNotes(200),
+    listUpcomingReminders(),
+    getReminderRepeats(),
+  ]);
+  const reminders = list.map((r) => ({ ...r, repeat: repeats.get(r.id) ?? null }));
   return Response.json({ database: dbConfigured(), profile, notes, reminders });
 }
 
