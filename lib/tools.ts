@@ -185,6 +185,14 @@ export async function webSearch(query: string): Promise<Record<string, unknown>>
     });
     if (r) return r;
   }
+  // 1b) Serper (Google results), if you added a free SERPER_API_KEY (2,500 free searches, no card).
+  if (process.env.SERPER_API_KEY) {
+    const r = await serperSearch(query).catch((err) => {
+      console.warn("Serper failed", err);
+      return null;
+    });
+    if (r) return r;
+  }
   // 2) Gemini's Google Search grounding (free tier, daily limit).
   const g = await geminiSearch(query);
   if (g) return g;
@@ -211,6 +219,30 @@ async function tavilySearch(query: string): Promise<Record<string, unknown> | nu
   const data = (await res.json()) as { answer?: string; results?: { title: string; url: string; content: string }[] };
   const results = (data.results ?? []).map((r) => ({ title: r.title, url: r.url, snippet: r.content?.slice(0, 400) }));
   return results.length || data.answer ? { answer: data.answer, results } : null;
+}
+
+async function serperSearch(query: string): Promise<Record<string, unknown> | null> {
+  const res = await fetch("https://google.serper.dev/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-API-KEY": process.env.SERPER_API_KEY! },
+    body: JSON.stringify({ q: query, num: 6 }),
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!res.ok) throw new Error(`Serper ${res.status}`);
+  const data = (await res.json()) as {
+    answerBox?: { answer?: string; snippet?: string };
+    knowledgeGraph?: { title?: string; description?: string; attributes?: Record<string, string> };
+    places?: { title: string; address?: string; rating?: number }[];
+    organic?: { title: string; link: string; snippet?: string }[];
+  };
+  const results = (data.organic ?? []).slice(0, 6).map((r) => ({ title: r.title, url: r.link, snippet: r.snippet }));
+  if (!results.length && !data.answerBox && !data.knowledgeGraph) return null;
+  return {
+    answer: data.answerBox?.answer ?? data.answerBox?.snippet,
+    knowledge: data.knowledgeGraph,
+    places: data.places?.slice(0, 5),
+    results,
+  };
 }
 
 function decodeHtml(s: string): string {
