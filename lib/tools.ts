@@ -194,6 +194,9 @@ export async function webSearch(query: string): Promise<Record<string, unknown>>
     return null;
   });
   if (d) return d;
+  // 4) Wikipedia (free, no key): good for facts about places, people and things.
+  const w = await wikiSearch(query).catch(() => null);
+  if (w) return w;
   return { ok: false, error: "Web search is unavailable right now." };
 }
 
@@ -247,6 +250,24 @@ async function duckSearch(query: string): Promise<Record<string, unknown> | null
   }
   if (!results.length) console.warn("DuckDuckGo returned no parsable results");
   return results.length ? { results, note: "Search result snippets; summarise them for the user." } : null;
+}
+
+async function wikiSearch(query: string): Promise<Record<string, unknown> | null> {
+  const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=4&srsearch=${encodeURIComponent(query)}`;
+  const res = await fetch(url, {
+    headers: { "User-Agent": "PersonalAssistant/1.0 (personal use)" },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { query?: { search?: { title: string; snippet: string }[] } };
+  const results = (data.query?.search ?? []).map((r) => ({
+    title: r.title,
+    url: `https://en.wikipedia.org/wiki/${encodeURIComponent(r.title.replace(/ /g, "_"))}`,
+    snippet: decodeHtml(r.snippet),
+  }));
+  return results.length
+    ? { results, note: "Only Wikipedia was available, so this may not be current or local. Say so if it matters." }
+    : null;
 }
 
 async function geminiSearch(query: string): Promise<Record<string, unknown> | null> {
