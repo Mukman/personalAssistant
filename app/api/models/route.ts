@@ -1,6 +1,6 @@
 /** Lists the Gemini models this API key can use (for troubleshooting). Needs ?secret=CRON_SECRET. */
 import { safeEqual } from "@/lib/security";
-import { webSearch } from "@/lib/tools";
+import { findPlace, webSearch } from "@/lib/tools";
 import { lastTtsModel, speak } from "@/lib/tts";
 
 export const runtime = "nodejs";
@@ -12,6 +12,8 @@ export async function GET(req: Request): Promise<Response> {
   }
   const q = new URL(req.url).searchParams.get("search");
   if (q) return Response.json(await webSearch(q));
+  const place = new URL(req.url).searchParams.get("place");
+  if (place) return Response.json(await findPlace(place));
   if (new URL(req.url).searchParams.get("tts")) {
     const started = Date.now();
     const mp3 = await speak("Hello! This is a voice test.");

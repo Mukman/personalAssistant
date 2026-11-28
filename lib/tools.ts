@@ -103,6 +103,18 @@ export const TOOL_DECLARATIONS = [
     },
   },
   {
+    name: "find_place",
+    description:
+      "Find a place (restaurant, shop, hotel, office, address, landmark) and get its address, rating and a Google Maps link. Use whenever the user asks where something is, for directions, or for a map/location link.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Place name plus area/city, e.g. 'Chanoly Noodle Atlas, Addis Ababa'." },
+      },
+      required: ["query"],
+    },
+  },
+  {
     name: "web_search",
     description:
       "Search the web for current or factual information: news, prices, weather, sports, opening hours, recent events, or anything you are unsure about or that may have changed.",
@@ -162,6 +174,8 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
       }
       case "web_search":
         return await webSearch(String(args.query ?? ""));
+      case "find_place":
+        return await findPlace(String(args.query ?? ""));
       default:
         return { ok: false, error: `Unknown tool ${name}` };
     }
@@ -219,6 +233,67 @@ async function tavilySearch(query: string): Promise<Record<string, unknown> | nu
   const data = (await res.json()) as { answer?: string; results?: { title: string; url: string; content: string }[] };
   const results = (data.results ?? []).map((r) => ({ title: r.title, url: r.url, snippet: r.content?.slice(0, 400) }));
   return results.length || data.answer ? { answer: data.answer, results } : null;
+}
+
+/** Google Maps search link that always works, even without an API. */
+function mapsSearchLink(q: string): string {
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
+}
+
+export async function findPlace(query: string): Promise<Record<string, unknown>> {
+  if (process.env.SERPER_API_KEY) {
+    try {
+      const res = await fetch("https://google.serper.dev/places", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-API-KEY": process.env.SERPER_API_KEY },
+        body: JSON.stringify({ q: query }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          places?: {
+            title: string;
+            address?: string;
+            latitude?: number;
+            longitude?: number;
+            rating?: number;
+            ratingCount?: number;
+            category?: string;
+            phoneNumber?: string;
+            website?: string;
+            cid?: string;
+          }[];
+        };
+        const places = (data.places ?? []).slice(0, 5).map((p) => ({
+          name: p.title,
+          address: p.address,
+          category: p.category,
+          rating: p.rating,
+          reviews: p.ratingCount,
+          phone: p.phoneNumber,
+          website: p.website,
+          google_maps:
+            p.latitude != null && p.longitude != null
+              ? `https://www.google.com/maps/search/?api=1&query=${p.latitude},${p.longitude}`
+              : p.cid
+                ? `https://maps.google.com/?cid=${p.cid}`
+                : mapsSearchLink(`${p.title} ${p.address ?? ""}`),
+        }));
+        if (places.length) {
+          return { places, note: "Share the google_maps link(s) as plain URLs so the user can tap them." };
+        }
+      } else {
+        console.warn(`Serper places failed ${res.status}`);
+      }
+    } catch (err) {
+      console.warn("Serper places error", err);
+    }
+  }
+  return {
+    places: [],
+    google_maps_search: mapsSearchLink(query),
+    note: "No exact match found; give the user this Google Maps search link.",
+  };
 }
 
 async function serperSearch(query: string): Promise<Record<string, unknown> | null> {
