@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FormattedText } from "./formatted-text";
+import { SettingsPanel } from "./settings-panel";
+import { fileToAttachment, type PendingFile } from "./files";
+import { useSpeech } from "./speech";
 
 type Role = "user" | "assistant";
 interface Msg {
@@ -36,9 +39,9 @@ interface BeforeInstallPromptEvent extends Event {
 
 const SUGGESTIONS = [
   "Plan my day: I have work 9-5, gym, and groceries",
-  "Explain how compound interest works, simply",
-  "Write a polite message asking my landlord to fix the heater",
-  "Give me 5 quick healthy dinner ideas",
+  "Remind me to drink water in 30 minutes",
+  "What's in the news today?",
+  "Remember that my favourite food is injera",
 ];
 
 export default function Home() {
@@ -48,6 +51,11 @@ export default function Home() {
   const [password, setPassword] = useState("");
   const [status, setStatus] = useState<"checking" | "locked" | "ready">("checking");
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
+  const [files, setFiles] = useState<PendingFile[]>([]);
+  const [showSettings, setShowSettings] = useState(false);
+  const [assistantName, setAssistantName] = useState("Assistant");
+  const fileRef = useRef<HTMLInputElement>(null);
+  const speech = useSpeech((text) => setInput((prev) => (prev ? `${prev.trimEnd()} ${text}` : text)));
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -79,6 +87,7 @@ export default function Home() {
       const res = await fetch("/api/chat", { headers: { "x-app-password": pw } });
       const data = (await res.json()) as { authorized: boolean };
       setStatus(data.authorized ? "ready" : "locked");
+      if (data.authorized) loadName(pw);
       return data.authorized;
     } catch {
       // Offline: let the user in to read their saved chats.
@@ -87,19 +96,51 @@ export default function Home() {
     }
   }
 
+  async function loadName(pw: string) {
+    try {
+      const res = await fetch("/api/data", { headers: { "x-app-password": pw } });
+      const data = (await res.json()) as { profile?: { assistant_name?: string } };
+      if (data.profile?.assistant_name) setAssistantName(data.profile.assistant_name);
+    } catch {
+      /* offline */
+    }
+  }
+
+  async function addFiles(list: FileList | null) {
+    if (!list) return;
+    for (const f of Array.from(list).slice(0, 4 - files.length)) {
+      try {
+        const pf = await fileToAttachment(f);
+        setFiles((prev) => [...prev, pf]);
+      } catch (err) {
+        alert((err as Error).message);
+      }
+    }
+    if (fileRef.current) fileRef.current.value = "";
+  }
+
   const send = useCallback(
     async (text: string) => {
-      const content = text.trim();
-      if (!content || busy) return;
+      const typed = text.trim();
+      if ((!typed && !files.length) || busy) return;
+      if (speech.listening) speech.stop();
+      const sending = files;
+      const label = sending.map((f) => `📎 ${f.name}`).join("\n");
+      const content = [label, typed].filter(Boolean).join("\n");
       const history = messages.filter((m) => !m.error).map(({ role, content }) => ({ role, content }));
       setMessages((prev) => [...prev.filter((m) => !m.error), { role: "user", content }]);
       setInput("");
+      setFiles([]);
       setBusy(true);
       try {
         const res = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-app-password": password },
-          body: JSON.stringify({ message: content, history }),
+          body: JSON.stringify({
+            message: label ? `${label}\n${typed}`.trim() : typed,
+            history,
+            attachments: sending.map(({ mimeType, data, name }) => ({ mimeType, data, name })),
+          }),
         });
         if (res.status === 401) {
           setStatus("locked");
@@ -131,7 +172,7 @@ export default function Home() {
         inputRef.current?.focus();
       }
     },
-    [busy, messages, password],
+    [busy, messages, password, files, speech],
   );
 
   function newChat() {
@@ -184,7 +225,7 @@ export default function Home() {
       <header className="bar">
         <div className="brand">
           <img src="/icons/icon.svg" alt="" width={28} height={28} />
-          <span>Assistant</span>
+          <span>{assistantName}</span>
         </div>
         <div className="actions">
           {installEvent && (
@@ -195,8 +236,24 @@ export default function Home() {
           <button className="ghost" onClick={newChat} aria-label="New chat">
             New chat
           </button>
+          <button className="ghost icon" onClick={() => setShowSettings(true)} aria-label="Settings and memory" title="Settings and memory">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path
+                fill="currentColor"
+                d="M19.14 12.94a7.5 7.5 0 0 0 0-1.88l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.1 7.1 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.8a.5.5 0 0 0-.49.42l-.36 2.54c-.59.24-1.13.56-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.48a.5.5 0 0 0 .12.64l2.03 1.58a7.5 7.5 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.3.6.22l2.39-.96c.5.38 1.04.7 1.63.94l.36 2.54c.05.24.25.42.49.42h3.8c.24 0 .45-.18.49-.42l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.22.08.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"
+              />
+            </svg>
+          </button>
         </div>
       </header>
+
+      {showSettings && (
+        <SettingsPanel
+          password={password}
+          onClose={() => setShowSettings(false)}
+          onProfile={(p) => p.assistant_name && setAssistantName(p.assistant_name)}
+        />
+      )}
 
       <section className="messages" aria-live="polite">
         {messages.length === 0 && (
@@ -237,6 +294,18 @@ export default function Home() {
         <div ref={endRef} />
       </section>
 
+      {files.length > 0 && (
+        <div className="chips">
+          {files.map((f, i) => (
+            <span key={i} className="chip">
+              📎 {f.name}
+              <button onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))} aria-label={`Remove ${f.name}`}>
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <form
         className="composer"
         onSubmit={(e) => {
@@ -244,6 +313,29 @@ export default function Home() {
           send(input);
         }}
       >
+        <input
+          ref={fileRef}
+          type="file"
+          hidden
+          multiple
+          accept="image/*,application/pdf,text/*,.txt,.md,.csv"
+          onChange={(e) => addFiles(e.target.files)}
+        />
+        <button
+          type="button"
+          className="ghost round"
+          onClick={() => fileRef.current?.click()}
+          aria-label="Attach a photo or file"
+          title="Attach a photo or file"
+          disabled={busy || files.length >= 4}
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10z"
+            />
+          </svg>
+        </button>
         <textarea
           ref={inputRef}
           value={input}
@@ -254,15 +346,32 @@ export default function Home() {
               send(input);
             }
           }}
-          placeholder="Message your assistant…"
+          placeholder={speech.listening ? "Listening… speak now" : "Message your assistant…"}
           rows={1}
           maxLength={8000}
         />
-        <button type="submit" className="primary send" disabled={busy || !input.trim()} aria-label="Send">
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-            <path d="M3 20.5 21 12 3 3.5 3 10l12 2-12 2z" fill="currentColor" />
-          </svg>
-        </button>
+        {speech.supported && !input.trim() && !files.length ? (
+          <button
+            type="button"
+            className={`primary send${speech.listening ? " listening" : ""}`}
+            onClick={() => (speech.listening ? speech.stop() : speech.start())}
+            aria-label={speech.listening ? "Stop listening" : "Speak your message"}
+            title={speech.listening ? "Stop listening" : "Speak your message"}
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path
+                fill="currentColor"
+                d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"
+              />
+            </svg>
+          </button>
+        ) : (
+          <button type="submit" className="primary send" disabled={busy || (!input.trim() && !files.length)} aria-label="Send">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M3 20.5 21 12 3 3.5 3 10l12 2-12 2z" fill="currentColor" />
+            </svg>
+          </button>
+        )}
       </form>
     </main>
   );

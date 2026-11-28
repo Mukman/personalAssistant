@@ -1,0 +1,194 @@
+/**
+ * Abilities the assistant can use while answering (Gemini function calling):
+ * memory/notes, reminders, profile/personality and web search.
+ */
+import {
+  addNote,
+  addReminder,
+  deleteNote,
+  deleteReminder,
+  formatLocal,
+  listNotes,
+  listUpcomingReminders,
+  NoDatabaseError,
+  updateProfile,
+  type Profile,
+} from "./store";
+
+export interface ToolContext {
+  channel: "telegram" | "web";
+  /** Telegram chat that reminders are delivered to. */
+  chatId?: string;
+  profile: Profile;
+}
+
+/** The Telegram chat that receives reminders created in the web app. */
+export function ownerChatId(): string | undefined {
+  return process.env.OWNER_TELEGRAM_CHAT_ID?.trim() || process.env.ALLOWED_TELEGRAM_USER_IDS?.split(/[\s,]+/).find(Boolean);
+}
+
+export const TOOL_DECLARATIONS = [
+  {
+    name: "save_memory",
+    description:
+      "Save a fact, preference, note or list item to long-term memory so it is remembered in future chats. Use when the user says 'remember', 'note', 'save', or shares lasting personal info (birthdays, preferences, plans, people).",
+    parameters: {
+      type: "object",
+      properties: { content: { type: "string", description: "The fact or note, written clearly so it makes sense later." } },
+      required: ["content"],
+    },
+  },
+  {
+    name: "delete_memory",
+    description: "Delete a saved memory/note by its id (ids are listed in the system prompt). Use when the user asks to forget or remove something.",
+    parameters: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
+  },
+  {
+    name: "set_reminder",
+    description:
+      "Schedule a reminder that will be sent to the user as a Telegram message at a specific time. Convert relative times ('in 2 hours', 'tomorrow at 9') using the current local time given in the system prompt.",
+    parameters: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "What to remind the user about, phrased as the reminder message." },
+        due_at: {
+          type: "string",
+          description: "When to send it, ISO 8601 with the user's UTC offset, e.g. 2026-11-28T18:30:00+03:00.",
+        },
+      },
+      required: ["text", "due_at"],
+    },
+  },
+  {
+    name: "list_reminders",
+    description: "List the user's upcoming (not yet sent) reminders with their ids.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "cancel_reminder",
+    description: "Cancel an upcoming reminder by id. Call list_reminders first if you don't know the id.",
+    parameters: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
+  },
+  {
+    name: "update_profile",
+    description:
+      "Update the user's profile or the assistant's personality. Use when the user tells you their name, asks you to call yourself something else, to change your tone/style, or tells you their time zone.",
+    parameters: {
+      type: "object",
+      properties: {
+        user_name: { type: "string", description: "What to call the user." },
+        about_user: { type: "string", description: "Short background about the user (job, city, interests). Replaces the old text, so include anything still true." },
+        assistant_name: { type: "string", description: "The assistant's new name." },
+        assistant_style: { type: "string", description: "How the assistant should talk, e.g. 'short and funny', 'formal', 'reply in Amharic'." },
+        timezone: { type: "string", description: "IANA time zone, e.g. Africa/Nairobi, Africa/Addis_Ababa, Europe/London." },
+      },
+    },
+  },
+  {
+    name: "web_search",
+    description:
+      "Search the web for current or factual information: news, prices, weather, sports, opening hours, recent events, or anything you are unsure about or that may have changed.",
+    parameters: {
+      type: "object",
+      properties: { query: { type: "string", description: "A clear search query." } },
+      required: ["query"],
+    },
+  },
+];
+
+type Args = Record<string, unknown>;
+
+export async function runTool(name: string, args: Args, ctx: ToolContext): Promise<Record<string, unknown>> {
+  try {
+    switch (name) {
+      case "save_memory": {
+        const note = await addNote(String(args.content ?? "").trim());
+        return { ok: true, id: note.id };
+      }
+      case "delete_memory":
+        return { ok: await deleteNote(Number(args.id)) };
+      case "set_reminder": {
+        const due = new Date(String(args.due_at));
+        if (Number.isNaN(due.getTime())) return { ok: false, error: "Invalid due_at. Use ISO 8601 with offset." };
+        if (due.getTime() < Date.now() - 60_000) return { ok: false, error: "That time is in the past." };
+        const chatId = ctx.channel === "telegram" && ctx.chatId ? ctx.chatId : ownerChatId();
+        if (!chatId) return { ok: false, error: "No Telegram chat is set up to receive reminders." };
+        const r = await addReminder(chatId, String(args.text ?? "").trim(), due);
+        return { ok: true, id: r.id, will_send_at_local_time: formatLocal(due, ctx.profile.timezone), delivered_via: "Telegram" };
+      }
+      case "list_reminders": {
+        const list = await listUpcomingReminders();
+        return {
+          reminders: list.map((r) => ({ id: r.id, text: r.text, when: formatLocal(new Date(r.due_at), ctx.profile.timezone) })),
+        };
+      }
+      case "cancel_reminder":
+        return { ok: await deleteReminder(Number(args.id)) };
+      case "update_profile": {
+        const p = await updateProfile(args as Partial<Profile>);
+        Object.assign(ctx.profile, p);
+        return { ok: true, profile: p };
+      }
+      case "web_search":
+        return await webSearch(String(args.query ?? ""));
+      default:
+        return { ok: false, error: `Unknown tool ${name}` };
+    }
+  } catch (err) {
+    console.error(`Tool ${name} failed`, err);
+    if (err instanceof NoDatabaseError) return { ok: false, error: err.message };
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Free web search using Gemini's built-in Google Search grounding
+ * (included in the Gemini API free tier, with a daily limit).
+ */
+async function webSearch(query: string): Promise<Record<string, unknown>> {
+  const apiKey = process.env.GEMINI_API_KEY!;
+  for (const model of ["gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-flash-latest"]) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: `Search the web and give a factual, up-to-date summary with key details (numbers, dates, names) for: ${query}` }] }],
+          tools: [{ google_search: {} }],
+          generationConfig: { temperature: 0.2, maxOutputTokens: 1500 },
+        }),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!res.ok) {
+        console.warn(`web_search ${model} failed ${res.status}`);
+        continue;
+      }
+      const data = (await res.json()) as {
+        candidates?: {
+          content?: { parts?: { text?: string }[] };
+          groundingMetadata?: { groundingChunks?: { web?: { uri?: string; title?: string } }[] };
+        }[];
+      };
+      const c = data.candidates?.[0];
+      const summary = c?.content?.parts?.map((p) => p.text ?? "").join("").trim();
+      const sources = (c?.groundingMetadata?.groundingChunks ?? [])
+        .map((g) => g.web?.title)
+        .filter(Boolean)
+        .slice(0, 5);
+      if (summary) return { results: summary, sources };
+    } catch (err) {
+      console.warn(`web_search ${model} error`, err);
+    }
+  }
+  return { ok: false, error: "Web search is unavailable right now." };
+}
+
+/** Text block describing saved memories, added to the system prompt. */
+export async function memoryBlock(): Promise<string> {
+  const notes = await listNotes(100);
+  if (!notes.length) return "";
+  return [
+    "Things you have saved about the user (id: note). Use them naturally when relevant:",
+    ...notes.reverse().map((n) => `- [${n.id}] ${n.content}`),
+  ].join("\n");
+}

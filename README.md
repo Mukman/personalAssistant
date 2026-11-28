@@ -77,10 +77,19 @@ It now opens full-screen from your home screen like any other app. Your web chat
 
 ## Using it
 
+**What it can do (Telegram and web app)**
+
+- **Remember things:** "remember my sister's birthday is 12 March". See them with `/memory` or in the app's ⚙ panel.
+- **Reminders:** "remind me to call mum at 6pm". They arrive as Telegram messages, to the minute.
+- **Web search:** "what's the weather in Nairobi today?" (uses Gemini's free Google Search, about 500 searches a day).
+- **Voice, photos and files:** send a voice message, photo, PDF or text file. In the web app use 📎 to attach and 🎤 to speak.
+- **Personality:** "call me Mukk and be more casual", or edit it in the ⚙ panel.
+
 **Telegram commands**
 
 - Just type to chat. The bot remembers your recent conversation.
-- `/reset` forgets the conversation and starts fresh.
+- `/memory` shows what it remembers, `/reminders` shows upcoming reminders.
+- `/reset` clears the recent conversation (saved memories stay).
 - `/myid` shows your Telegram user id.
 - `/help` shows the commands.
 
@@ -101,16 +110,17 @@ Add any of these in Vercel (**Settings > Environment Variables**), then redeploy
 | `ASSISTANT_PERSONA` | Tell it about yourself, e.g. `My name is Mukk. I live in Addis Ababa. Keep answers short.` |
 | `GEMINI_MODEL` | A Gemini model to try first. Leave it out: by default the app uses fast free models (`gemini-2.5-flash`, then lighter ones if Google is busy). |
 
-### Optional: long-term memory for the Telegram bot (free Supabase)
+### Memory, notes, reminders and your profile (free Supabase)
 
-Without this, the bot remembers your recent messages but can forget them when the free server goes to sleep. To make memory permanent:
+These features need a free Supabase database:
 
-1. Create a free project at **https://supabase.com** (no card needed).
-2. Open **SQL Editor**, paste everything from [`supabase/schema.sql`](supabase/schema.sql) and click **Run**.
-3. In **Project Settings > API**, copy the **Project URL** and the **service_role** key.
-4. Add them in Vercel as `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`, then redeploy.
+1. Create a free project at **https://supabase.com** (or reuse one; the tables all start with `assistant_`).
+2. Open **SQL Editor**, paste [`supabase/schema.sql`](supabase/schema.sql), replace `CHANGE_ME` with a long random string, and click **Run**.
+3. In **Project Settings > API Keys**, copy the **Project URL** and the **publishable** key.
+4. In Vercel add `SUPABASE_URL`, `SUPABASE_KEY`, `SUPABASE_DB_SECRET` (your random string) and `CRON_SECRET` (another random string), then redeploy.
+5. For reminders, paste [`supabase/cron.sql`](supabase/cron.sql) in the SQL Editor, fill in your app address and `CRON_SECRET`, and run it. It checks for due reminders every minute, for free.
 
-> Free Supabase projects pause after a week without use. If memory stops working, open your Supabase dashboard and click **Restore project**.
+> Free Supabase projects pause after a week without activity. The reminder check keeps it active, but if it ever pauses, open the Supabase dashboard and click **Restore project**.
 
 ---
 

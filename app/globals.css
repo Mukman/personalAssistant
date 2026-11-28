@@ -111,3 +111,34 @@ button { cursor: pointer; }
 }
 .composer textarea:focus { border-color: var(--accent); }
 .send { width: 46px; height: 46px; padding: 0; display: grid; place-items: center; border-radius: 14px; }
+
+/* --- attachments, mic, settings --- */
+.ghost.icon { padding: 6px 8px; display: grid; place-items: center; }
+.ghost.round { width: 46px; height: 46px; padding: 0; display: grid; place-items: center; border-radius: 14px; flex: none; }
+.ghost:disabled { opacity: 0.4; cursor: default; }
+.send.listening { background: var(--danger); animation: pulse 1.2s infinite; }
+@keyframes pulse { 50% { opacity: 0.7; } }
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 16px 0; }
+.chip { display: inline-flex; align-items: center; gap: 6px; background: var(--panel); border: 1px solid var(--border); border-radius: 999px; padding: 4px 6px 4px 10px; font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip button { border: 0; background: none; font-size: 16px; line-height: 1; padding: 0 4px; color: var(--muted); }
+
+.sheet-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); z-index: 10; display: flex; justify-content: flex-end; }
+.sheet {
+  width: 100%; max-width: 440px; height: 100%; overflow-y: auto; background: var(--bg);
+  padding: calc(14px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));
+  border-left: 1px solid var(--border);
+}
+.sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.sheet h2 { font-size: 19px; margin: 0; }
+.sheet h3 { font-size: 15px; margin: 22px 0 8px; }
+.notice { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
+.profile { display: flex; flex-direction: column; gap: 12px; }
+.profile label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+.profile label span { color: var(--muted); }
+.profile input, .profile textarea { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); resize: vertical; }
+.profile .row { display: flex; align-items: center; gap: 12px; }
+.items { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.items li { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--panel); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
+.items li > div { min-width: 0; overflow-wrap: anywhere; }
+.items li button { flex: none; }

@@ -1,10 +1,14 @@
 /**
  * Shared assistant core. Both the Telegram bot and the web app (PWA) call
- * `ask()`, so the assistant behaves the same everywhere.
+ * `ask()`/`askStream()`, so the assistant behaves the same everywhere.
  *
  * Uses the Google Gemini REST API directly (free tier key from AI Studio),
  * so there is no extra SDK dependency.
  */
+
+import { dbConfigured } from "./db";
+import { formatLocal, getProfile, localIso, type Profile } from "./store";
+import { memoryBlock, runTool, TOOL_DECLARATIONS, type ToolContext } from "./tools";
 
 export type Role = "user" | "assistant";
 
@@ -18,18 +22,39 @@ export const MAX_HISTORY = 12;
 /** Hard cap on a single message length, to protect the free quota. */
 export const MAX_MESSAGE_CHARS = 8000;
 
-function systemPrompt(): string {
-  const name = process.env.ASSISTANT_NAME?.trim() || "Assistant";
-  const persona = process.env.ASSISTANT_PERSONA?.trim();
-  const today = new Date().toUTCString();
+export interface Attachment {
+  mimeType: string;
+  /** base64 data */
+  data: string;
+  name?: string;
+}
+
+export interface AskOptions {
+  channel: "telegram" | "web";
+  /** Telegram chat id (for reminders). */
+  chatId?: string;
+  attachments?: Attachment[];
+}
+
+async function systemPrompt(profile: Profile): Promise<string> {
+  const now = new Date();
+  const tz = profile.timezone;
+  const memories = dbConfigured() ? await memoryBlock() : "";
   return [
-    `You are ${name}, a friendly and capable personal AI assistant.`,
+    `You are ${profile.assistant_name}, a friendly and capable personal AI assistant.`,
+    profile.user_name ? `The user's name is ${profile.user_name}.` : "",
+    profile.about_user ? `About the user: ${profile.about_user}` : "",
+    profile.assistant_style ? `Style the user wants: ${profile.assistant_style}` : "",
     "Help with questions, writing, planning, learning, translation, ideas and everyday tasks.",
     "Be concise and clear. Use short paragraphs and simple lists when they help.",
     "Reply in the same language the user writes in.",
     "If you are not sure about something, say so instead of guessing.",
-    `The current date and time is ${today}.`,
-    persona ? `About the user and how to help them: ${persona}` : "",
+    `Current local time for the user: ${formatLocal(now, tz)} (${localIso(now, tz)}, time zone ${tz}).`,
+    "You have tools: long-term memory (save_memory/delete_memory), reminders sent by Telegram (set_reminder/list_reminders/cancel_reminder), profile and personality (update_profile) and web search (web_search).",
+    "Use web_search for anything current (news, prices, weather, sports, schedules) instead of guessing.",
+    "When the user shares something worth remembering long-term, save it with save_memory without asking. After using a tool, confirm briefly what you did (for reminders, say the local time).",
+    "The user may send photos, PDFs, documents or voice messages. For voice messages, answer what was said (don't just transcribe unless asked).",
+    memories,
   ]
     .filter(Boolean)
     .join("\n");
@@ -78,7 +103,13 @@ function generationConfig(model: string): Record<string, unknown> {
 }
 
 /** Try each model in turn until one starts streaming an answer. */
-async function openStream(history: ChatMessage[], message: string): Promise<Response> {
+type Part = Record<string, unknown>;
+interface Content {
+  role: "user" | "model";
+  parts: Part[];
+}
+
+async function openStream(contents: Content[], system: string): Promise<Response> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new AssistantError(
@@ -89,13 +120,7 @@ async function openStream(history: ChatMessage[], message: string): Promise<Resp
   const preferred = process.env.GEMINI_MODEL?.trim();
   const models = [...new Set([...(preferred ? [preferred] : []), ...DEFAULT_MODELS])];
 
-  const contents = [...sanitizeHistory(history), { role: "user", content: message.slice(0, MAX_MESSAGE_CHARS) }].map(
-    (m) => ({
-      role: m.role === "assistant" ? "model" : "user",
-      parts: [{ text: m.content }],
-    }),
-  );
-  const system = { parts: [{ text: systemPrompt() }] };
+  const systemInstruction = { parts: [{ text: system }] };
   const deadline = Date.now() + TOTAL_BUDGET_MS;
 
   let lastStatus = 0;
@@ -114,7 +139,12 @@ async function openStream(history: ChatMessage[], message: string): Promise<Resp
         {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-          body: JSON.stringify({ systemInstruction: system, contents, generationConfig: generationConfig(model) }),
+          body: JSON.stringify({
+            systemInstruction,
+            contents,
+            tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+            generationConfig: generationConfig(model),
+          }),
           signal: controller.signal,
         },
       );
@@ -155,16 +185,13 @@ async function openStream(history: ChatMessage[], message: string): Promise<Resp
   );
 }
 
-/**
- * Stream the assistant's reply piece by piece, as Gemini writes it.
- * `history` is the earlier conversation; `message` is the new user message.
- */
-export async function* askStream(history: ChatMessage[], message: string): AsyncGenerator<string> {
-  const res = await openStream(history, message);
+/** Read Gemini's server-sent events, yielding each parsed JSON chunk. */
+async function* readEvents(res: Response): AsyncGenerator<{
+  candidates?: { content?: { parts?: Part[] } }[];
+  promptFeedback?: { blockReason?: string };
+}> {
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
-  let any = false;
-  let blocked = false;
   try {
     while (true) {
       const { value, done } = await reader.read();
@@ -176,19 +203,7 @@ export async function* askStream(history: ChatMessage[], message: string): Async
         buffer = buffer.slice(nl + 1);
         if (!line.startsWith("data:")) continue;
         try {
-          const data = JSON.parse(line.slice(5)) as {
-            candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
-            promptFeedback?: { blockReason?: string };
-          };
-          if (data.promptFeedback?.blockReason) blocked = true;
-          const text = data.candidates?.[0]?.content?.parts
-            ?.filter((p) => !p.thought)
-            .map((p) => p.text ?? "")
-            .join("");
-          if (text) {
-            any = true;
-            yield text;
-          }
+          yield JSON.parse(line.slice(5));
         } catch {
           /* ignore a malformed line */
         }
@@ -197,6 +212,65 @@ export async function* askStream(history: ChatMessage[], message: string): Async
   } finally {
     reader.releaseLock();
   }
+}
+
+const MAX_TOOL_ROUNDS = 5;
+
+/**
+ * Stream the assistant's reply piece by piece, as Gemini writes it.
+ * Tools (memory, reminders, search…) run automatically in between.
+ * `history` is the earlier conversation; `message` is the new user message.
+ */
+export async function* askStream(history: ChatMessage[], message: string, options: AskOptions): AsyncGenerator<string> {
+  const profile = await getProfile();
+  const system = await systemPrompt(profile);
+  const ctx: ToolContext = { channel: options.channel, chatId: options.chatId, profile };
+
+  const userParts: Part[] = [];
+  for (const a of options.attachments ?? []) userParts.push({ inlineData: { mimeType: a.mimeType, data: a.data } });
+  userParts.push({ text: message.slice(0, MAX_MESSAGE_CHARS) || "(see attachment)" });
+
+  const contents: Content[] = [
+    ...sanitizeHistory(history).map((m) => ({
+      role: (m.role === "assistant" ? "model" : "user") as Content["role"],
+      parts: [{ text: m.content }],
+    })),
+    { role: "user", parts: userParts },
+  ];
+
+  let any = false;
+  let blocked = false;
+  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    const res = await openStream(contents, system);
+    let text = "";
+    const calls: Part[] = [];
+    for await (const data of readEvents(res)) {
+      if (data.promptFeedback?.blockReason) blocked = true;
+      for (const part of data.candidates?.[0]?.content?.parts ?? []) {
+        if (part.thought) continue;
+        if (part.functionCall) calls.push(part);
+        else if (typeof part.text === "string" && part.text) {
+          text += part.text;
+          any = true;
+          yield part.text;
+        }
+      }
+    }
+    if (!calls.length) break;
+
+    // Run the requested tools, then let the model continue with the results.
+    contents.push({ role: "model", parts: [...(text ? [{ text }] : []), ...calls] });
+    const responses: Part[] = [];
+    for (const call of calls) {
+      const fc = call.functionCall as { name: string; args?: Record<string, unknown> };
+      console.log(`Tool ${fc.name}`, JSON.stringify(fc.args ?? {}).slice(0, 200));
+      const result = await runTool(fc.name, fc.args ?? {}, ctx);
+      responses.push({ functionResponse: { name: fc.name, response: result } });
+    }
+    contents.push({ role: "user", parts: responses });
+    if (text) yield "\n\n";
+  }
+
   if (!any) {
     yield blocked
       ? "Sorry, I can't help with that request."
@@ -205,8 +279,8 @@ export async function* askStream(history: ChatMessage[], message: string): Async
 }
 
 /** Get the whole reply at once (used by the Telegram bot). */
-export async function ask(history: ChatMessage[], message: string): Promise<string> {
+export async function ask(history: ChatMessage[], message: string, options: AskOptions): Promise<string> {
   let out = "";
-  for await (const piece of askStream(history, message)) out += piece;
+  for await (const piece of askStream(history, message, options)) out += piece;
   return out.trim();
 }

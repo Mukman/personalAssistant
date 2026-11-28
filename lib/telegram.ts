@@ -72,8 +72,25 @@ export async function setCommands(): Promise<void> {
     commands: [
       { command: "start", description: "Say hello and see what I can do" },
       { command: "reset", description: "Forget our conversation and start fresh" },
+      { command: "memory", description: "Show what I remember about you" },
+      { command: "reminders", description: "Show upcoming reminders" },
       { command: "help", description: "How to use this assistant" },
       { command: "myid", description: "Show your Telegram user id" },
     ],
   }).catch((err) => console.error("setMyCommands failed", err));
+}
+
+/** Telegram bots can download files up to 20 MB. */
+export const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+
+/** Download a file the user sent, returned as base64. */
+export async function downloadFile(fileId: string): Promise<{ data: string; path: string }> {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const info = (await call("getFile", { file_id: fileId })) as { result?: { file_path?: string } };
+  const path = info.result?.file_path;
+  if (!path) throw new Error("Telegram did not return a file path");
+  const res = await fetch(`https://api.telegram.org/file/bot${token}/${path}`);
+  if (!res.ok) throw new Error(`Telegram file download failed: ${res.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  return { data: buf.toString("base64"), path };
 }
