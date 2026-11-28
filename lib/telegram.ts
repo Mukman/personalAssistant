@@ -1,0 +1,79 @@
+/** Small helpers around the Telegram Bot API (no extra library needed). */
+
+const LIMIT = 4096; // Telegram's maximum message length
+
+async function call(method: string, body: Record<string, unknown>): Promise<unknown> {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) throw new Error("TELEGRAM_BOT_TOKEN is not set");
+  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; description?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(`Telegram ${method} failed: ${res.status} ${data.description ?? ""}`);
+  }
+  return data;
+}
+
+/** Split long text into Telegram-sized pieces, preferring line breaks. */
+export function splitMessage(text: string, limit = LIMIT): string[] {
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > limit) {
+    let cut = rest.lastIndexOf("\n", limit);
+    if (cut < limit / 2) cut = rest.lastIndexOf(" ", limit);
+    if (cut < limit / 2) cut = limit;
+    parts.push(rest.slice(0, cut));
+    rest = rest.slice(cut).replace(/^\s+/, "");
+  }
+  if (rest) parts.push(rest);
+  return parts;
+}
+
+/** Turn common Markdown from the AI into clean plain text for Telegram. */
+export function toPlainText(text: string): string {
+  return text
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/__(.+?)__/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^(\s*)[*-]\s+/gm, "$1• ");
+}
+
+export async function sendMessage(chatId: number | string, text: string, replyTo?: number): Promise<void> {
+  const pieces = splitMessage(toPlainText(text));
+  for (let i = 0; i < pieces.length; i++) {
+    await call("sendMessage", {
+      chat_id: chatId,
+      text: pieces[i],
+      // Plain text on purpose: AI replies often contain characters that
+      // break Telegram's Markdown parser.
+      ...(i === 0 && replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
+    });
+  }
+}
+
+export async function sendTyping(chatId: number | string): Promise<void> {
+  await call("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
+}
+
+export async function setWebhook(url: string, secret: string): Promise<unknown> {
+  return call("setWebhook", {
+    url,
+    secret_token: secret,
+    allowed_updates: ["message"],
+    drop_pending_updates: true,
+  });
+}
+
+export async function setCommands(): Promise<void> {
+  await call("setMyCommands", {
+    commands: [
+      { command: "start", description: "Say hello and see what I can do" },
+      { command: "reset", description: "Forget our conversation and start fresh" },
+      { command: "help", description: "How to use this assistant" },
+      { command: "myid", description: "Show your Telegram user id" },
+    ],
+  }).catch((err) => console.error("setMyCommands failed", err));
+}

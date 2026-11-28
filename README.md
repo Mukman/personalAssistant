@@ -1,0 +1,154 @@
+# Personal AI Assistant
+
+Your own AI assistant, in two forms, **100% free**:
+
+1. **A Telegram bot** you can chat with from any phone.
+2. **A web app (PWA)** you can install on your phone or computer like a normal app.
+
+Both use the same brain: Google's **Gemini** AI on its free tier. Everything is hosted on **Vercel's free plan**. You don't need a credit card for any step below.
+
+| Piece | Service | Cost |
+| --- | --- | --- |
+| AI model | Google Gemini (AI Studio free key) | Free |
+| Hosting (bot + web app) | Vercel Hobby plan | Free |
+| Code | GitHub | Free |
+| Long-term bot memory (optional) | Supabase free plan | Free |
+
+---
+
+## Setup (about 15 minutes)
+
+You only do this once. Keep a notes app open to paste the keys you collect.
+
+### Step 1: Get a free Gemini API key
+
+1. Go to **https://aistudio.google.com/apikey** and sign in with a Google account.
+2. Click **Create API key**. Copy the key (it starts with `AIza...`).
+3. This is your `GEMINI_API_KEY`. Keep it private.
+
+### Step 2: Create your Telegram bot
+
+1. In Telegram, open a chat with **@BotFather** (the one with the blue check mark).
+2. Send `/newbot`, then choose a display name and a username ending in `bot` (for example `mukk_helper_bot`).
+3. BotFather replies with a **token** like `123456789:AAH...`. This is your `TELEGRAM_BOT_TOKEN`.
+4. Make up a **webhook secret**: any long random mix of letters and numbers, for example `myBotSecret_8fK2pQ9xL4`. Use only letters, numbers, `_` and `-`. This is your `TELEGRAM_WEBHOOK_SECRET`.
+5. Find your own Telegram user id: open a chat with **@userinfobot** and send any message. It replies with your **Id** (a number). This is your `ALLOWED_TELEGRAM_USER_IDS`, so only you can use your bot (and your free AI quota).
+
+### Step 3: Deploy to Vercel (free)
+
+1. Go to **https://vercel.com/signup** and choose **Continue with GitHub**. Pick the **Hobby** (free) plan.
+2. Click **Add New... > Project**, find the `personalAssistant` repository and click **Import**.
+3. Open **Environment Variables** on that screen and add these (name on the left, your value on the right):
+
+   | Name | Value |
+   | --- | --- |
+   | `GEMINI_API_KEY` | your key from Step 1 |
+   | `TELEGRAM_BOT_TOKEN` | your token from Step 2 |
+   | `TELEGRAM_WEBHOOK_SECRET` | the secret you made up in Step 2 |
+   | `ALLOWED_TELEGRAM_USER_IDS` | your user id from Step 2 |
+   | `APP_PASSWORD` | a password for the web app (so strangers can't use it) |
+
+4. Click **Deploy** and wait about a minute.
+5. When it's done, copy your app's address, for example `https://personal-assistant-abc.vercel.app`.
+
+> Changed a variable later? Go to your project's **Deployments** tab, open the menu on the latest one and click **Redeploy** so the change takes effect.
+
+### Step 4: Connect Telegram to your app
+
+Open this address in your browser, replacing both parts with your own values:
+
+```
+https://YOUR-APP.vercel.app/api/telegram/setup?secret=YOUR_TELEGRAM_WEBHOOK_SECRET
+```
+
+You should see `"ok": true` and "Your Telegram bot is connected!". Now open your bot in Telegram and send `/start`. 🎉
+
+### Step 5: Install the web app on your phone
+
+1. Open `https://YOUR-APP.vercel.app` on your phone and enter your `APP_PASSWORD`.
+2. Install it:
+   - **Android (Chrome):** tap **Install app** at the top, or the **⋮** menu > **Add to Home screen / Install app**.
+   - **iPhone (Safari):** tap the **Share** button > **Add to Home Screen**.
+   - **Computer (Chrome/Edge):** click the install icon at the right end of the address bar.
+
+It now opens full-screen from your home screen like any other app. Your web chats are saved on that device.
+
+---
+
+## Using it
+
+**Telegram commands**
+
+- Just type to chat. The bot remembers your recent conversation.
+- `/reset` forgets the conversation and starts fresh.
+- `/myid` shows your Telegram user id.
+- `/help` shows the commands.
+
+**Web app**
+
+- Tap a suggestion or type a message. Press Enter to send, Shift+Enter for a new line.
+- **New chat** clears the conversation.
+
+---
+
+## Optional settings
+
+Add any of these in Vercel (**Settings > Environment Variables**), then redeploy.
+
+| Name | What it does |
+| --- | --- |
+| `ASSISTANT_NAME` | The assistant's name, shown in the app and used in replies. |
+| `ASSISTANT_PERSONA` | Tell it about yourself, e.g. `My name is Mukk. I live in Addis Ababa. Keep answers short.` |
+| `GEMINI_MODEL` | Which Gemini model to use. Default is `gemini-flash-latest` (free tier). |
+
+### Optional: long-term memory for the Telegram bot (free Supabase)
+
+Without this, the bot remembers your recent messages but can forget them when the free server goes to sleep. To make memory permanent:
+
+1. Create a free project at **https://supabase.com** (no card needed).
+2. Open **SQL Editor**, paste everything from [`supabase/schema.sql`](supabase/schema.sql) and click **Run**.
+3. In **Project Settings > API**, copy the **Project URL** and the **service_role** key.
+4. Add them in Vercel as `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`, then redeploy.
+
+> Free Supabase projects pause after a week without use. If memory stops working, open your Supabase dashboard and click **Restore project**.
+
+---
+
+## Free-tier limits to know
+
+- **Gemini free tier** allows a limited number of requests per minute and per day. For one person's everyday use that's plenty. If you hit it, the assistant says so; just wait a minute. Note that Google may use free-tier prompts to improve its products, so avoid sending passwords or very private data.
+- **Vercel Hobby** is for personal, non-commercial use, which fits a personal assistant.
+
+## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| Bot doesn't answer at all | Open the `/api/telegram/setup?secret=...` link again and check it says `"ok": true`. |
+| Bot says "this is a private assistant" | Send `/myid` to the bot and make sure that number is in `ALLOWED_TELEGRAM_USER_IDS`, then redeploy. |
+| "GEMINI_API_KEY setting is missing" | Add the key in Vercel and **redeploy**. |
+| "The AI service rejected the request" | Check the Gemini key was pasted fully. If you set `GEMINI_MODEL`, remove it to use the default. |
+| Web app keeps asking for a password | It must match `APP_PASSWORD` exactly (it's case-sensitive). |
+
+To see error details: Vercel project > **Logs**.
+
+---
+
+## For developers
+
+- Next.js (App Router) + TypeScript, no other runtime dependencies.
+- `lib/assistant.ts` is the shared core: the system prompt and the Gemini call. Both front ends call `ask()`.
+- `app/api/telegram/route.ts` is the Telegram webhook (checks Telegram's secret header and the allowed user list).
+- `app/api/telegram/setup/route.ts` registers the webhook and the bot's command menu.
+- `app/api/chat/route.ts` is the web app's API (protected by `APP_PASSWORD`).
+- `app/page.tsx`, `app/manifest.ts` and `public/sw.js` make up the installable PWA.
+- `lib/memory.ts` stores bot history in Supabase when configured, otherwise in memory.
+
+Run locally:
+
+```bash
+cp .env.example .env.local   # then fill in GEMINI_API_KEY (and APP_PASSWORD if you like)
+npm install
+npm run dev                  # open http://localhost:3000
+```
+
+Telegram webhooks need a public HTTPS address, so test the bot on your Vercel deployment.
