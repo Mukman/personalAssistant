@@ -101,19 +101,31 @@ export default function Home() {
           headers: { "Content-Type": "application/json", "x-app-password": password },
           body: JSON.stringify({ message: content, history }),
         });
-        const data = (await res.json().catch(() => ({}))) as { reply?: string; error?: string };
         if (res.status === 401) {
           setStatus("locked");
           throw new Error("Please enter your password again.");
         }
-        if (!res.ok || !data.reply) throw new Error(data.error || "Something went wrong. Please try again.");
-        setMessages((prev) => [...prev, { role: "assistant", content: data.reply! }]);
+        if (!res.ok || !res.body) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(data.error || "Something went wrong. Please try again.");
+        }
+        // Show the reply word by word as it arrives.
+        setMessages((prev) => [...prev, { role: "assistant", content: "" }]);
+        const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+        let text = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          text += value;
+          const current = text;
+          setMessages((prev) => [...prev.slice(0, -1), { role: "assistant", content: current }]);
+        }
       } catch (err) {
         const msg =
           err instanceof TypeError
             ? "You seem to be offline. Check your connection and try again."
             : (err as Error).message;
-        setMessages((prev) => [...prev, { role: "assistant", content: msg, error: true }]);
+        setMessages((prev) => [...prev.filter((m) => m.content), { role: "assistant", content: msg, error: true }]);
       } finally {
         setBusy(false);
         inputRef.current?.focus();
@@ -215,7 +227,7 @@ export default function Home() {
             )}
           </div>
         ))}
-        {busy && (
+        {busy && messages[messages.length - 1]?.role === "user" && (
           <div className="msg assistant typing" aria-label="Assistant is typing">
             <span />
             <span />

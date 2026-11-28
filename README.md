@@ -99,7 +99,7 @@ Add any of these in Vercel (**Settings > Environment Variables**), then redeploy
 | --- | --- |
 | `ASSISTANT_NAME` | The assistant's name, shown in the app and used in replies. |
 | `ASSISTANT_PERSONA` | Tell it about yourself, e.g. `My name is Mukk. I live in Addis Ababa. Keep answers short.` |
-| `GEMINI_MODEL` | Which Gemini model to use. Default is `gemini-flash-latest` (free tier). |
+| `GEMINI_MODEL` | A Gemini model to try first. Leave it out: by default the app uses fast free models (`gemini-2.5-flash`, then lighter ones if Google is busy). |
 
 ### Optional: long-term memory for the Telegram bot (free Supabase)
 

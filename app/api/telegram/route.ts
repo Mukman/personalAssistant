@@ -89,9 +89,16 @@ export async function POST(req: Request): Promise<Response> {
       return new Response("ok");
     }
 
+    // Telegram's "typing…" status fades after ~5s, so keep it alive while we wait.
     await sendTyping(chatId);
-    const history = await getHistory(String(chatId));
-    const reply = await ask(history, text);
+    const typing = setInterval(() => void sendTyping(chatId), 4500);
+    let reply: string;
+    try {
+      const history = await getHistory(String(chatId));
+      reply = await ask(history, text);
+    } finally {
+      clearInterval(typing);
+    }
     await addMessages(String(chatId), [
       { role: "user", content: text },
       { role: "assistant", content: reply },

@@ -1,5 +1,5 @@
 /** Chat endpoint used by the web app (PWA). */
-import { ask, AssistantError, MAX_MESSAGE_CHARS, sanitizeHistory } from "@/lib/assistant";
+import { askStream, AssistantError, MAX_MESSAGE_CHARS, sanitizeHistory } from "@/lib/assistant";
 import { safeEqual } from "@/lib/security";
 
 export const runtime = "nodejs";
@@ -30,14 +30,36 @@ export async function POST(req: Request): Promise<Response> {
     return Response.json({ error: `Message is too long (max ${MAX_MESSAGE_CHARS} characters).` }, { status: 400 });
   }
 
+  // Start the reply first, so errors (busy model, bad key) come back as a
+  // normal error message instead of a broken stream.
+  const pieces = askStream(sanitizeHistory(body.history), message);
+  let first: IteratorResult<string>;
   try {
-    const reply = await ask(sanitizeHistory(body.history), message);
-    return Response.json({ reply });
+    first = await pieces.next();
   } catch (err) {
     console.error("Chat error", err);
     const friendly = err instanceof AssistantError ? err.userMessage : "Something went wrong. Please try again.";
     return Response.json({ error: friendly }, { status: 502 });
   }
+
+  // Then stream the rest of the reply to the app as it is written.
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        if (!first.done) controller.enqueue(encoder.encode(first.value));
+        for await (const piece of pieces) controller.enqueue(encoder.encode(piece));
+      } catch (err) {
+        console.error("Chat stream error", err);
+        controller.enqueue(encoder.encode("\n\n[The reply was cut off. Please try again.]"));
+      } finally {
+        controller.close();
+      }
+    },
+  });
+  return new Response(stream, {
+    headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Accel-Buffering": "no" },
+  });
 }
 
 /** Lets the app check whether a password is needed and whether it's right. */
