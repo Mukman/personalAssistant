@@ -74,7 +74,11 @@ export async function ask(history: ChatMessage[], message: string): Promise<stri
       "The assistant is not configured yet: the GEMINI_API_KEY setting is missing.",
     );
   }
-  const model = process.env.GEMINI_MODEL?.trim() || "gemini-flash-latest";
+  const primary = process.env.GEMINI_MODEL?.trim() || "gemini-flash-latest";
+  // Free-tier models are sometimes overloaded (HTTP 503) or rate limited (429).
+  // When that happens, retry briefly and fall back to other free models.
+  const fallbacks = ["gemini-flash-lite-latest", "gemini-2.5-flash"].filter((m) => m !== primary);
+  const attempts = [primary, primary, ...fallbacks];
 
   const contents = [...sanitizeHistory(history), { role: "user", content: message.slice(0, MAX_MESSAGE_CHARS) }].map(
     (m) => ({
@@ -82,37 +86,45 @@ export async function ask(history: ChatMessage[], message: string): Promise<stri
       parts: [{ text: m.content }],
     }),
   );
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: systemPrompt() }] },
+    contents,
+    generationConfig: { temperature: 0.7, maxOutputTokens: 2048 },
+  });
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt() }] },
-        contents,
-        generationConfig: { temperature: 0.7, maxOutputTokens: 2048 },
-      }),
-    },
-  );
+  let res: Response | undefined;
+  let lastDetail = "";
+  for (let i = 0; i < attempts.length; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 800 * i));
+    res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(attempts[i])}:generateContent`,
+      { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey }, body },
+    );
+    if (res.ok) break;
+    lastDetail = await res.text().catch(() => "");
+    const retryable = res.status === 429 || res.status === 404 || res.status >= 500;
+    console.warn(`Gemini ${attempts[i]} failed with ${res.status}${retryable ? ", trying next" : ""}`);
+    if (!retryable) break;
+  }
 
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    if (res.status === 429) {
+  if (!res || !res.ok) {
+    const status = res?.status ?? 0;
+    const detail = lastDetail;
+    if (status === 429) {
       throw new AssistantError(
         `Gemini rate limit: ${detail}`,
         "I've hit the free usage limit for the moment. Please try again in a minute.",
       );
     }
-    if (res.status === 400 || res.status === 403) {
+    if (status === 400 || status === 401 || status === 403) {
       throw new AssistantError(
-        `Gemini rejected the request (${res.status}): ${detail}`,
+        `Gemini rejected the request (${status}): ${detail}`,
         "The AI service rejected the request. Check that GEMINI_API_KEY and GEMINI_MODEL are correct.",
       );
     }
     throw new AssistantError(
-      `Gemini error ${res.status}: ${detail}`,
-      "The AI service had a problem. Please try again shortly.",
+      `Gemini error ${status}: ${detail}`,
+      "Google's free AI is very busy right now. Please try again in a minute.",
     );
   }
 
