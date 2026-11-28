@@ -89,7 +89,7 @@ export class AssistantError extends Error {
 }
 
 /** Default model order: fast, stable free-tier models first. */
-const DEFAULT_MODELS = ["gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite", "gemini-flash-latest"];
+const DEFAULT_MODELS = ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-2.5-flash"];
 /** How long to wait for a model to start answering before trying the next one. */
 const START_TIMEOUT_MS = 9000;
 /** Give up entirely before the 60s server limit. */

@@ -178,7 +178,7 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
  */
 async function webSearch(query: string): Promise<Record<string, unknown>> {
   const apiKey = process.env.GEMINI_API_KEY!;
-  for (const model of ["gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-flash-latest"]) {
+  for (const model of ["gemini-flash-lite-latest", "gemini-flash-latest", "gemini-2.5-flash"]) {
     try {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: "POST",

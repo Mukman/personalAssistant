@@ -4,7 +4,14 @@
  */
 import { Mp3Encoder } from "@breezystack/lamejs";
 
-const TTS_MODELS = ["gemini-2.5-flash-preview-tts", "gemini-2.5-flash-tts"];
+const TTS_MODELS = [
+  "gemini-3.8-flash-lite-tts",
+  "gemini-3.8-flash-tts",
+  "gemini-3.1-flash-tts-preview",
+  "gemini-2.5-flash-preview-tts",
+];
+
+export let lastTtsModel = "";
 /** Longer replies are sent as text only, to save the free quota and the listener's time. */
 export const MAX_SPOKEN_CHARS = 1200;
 
@@ -55,6 +62,7 @@ export async function speak(text: string): Promise<Buffer | null> {
       };
       const audio = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data)?.inlineData;
       if (!audio?.data) continue;
+      lastTtsModel = model;
       const rate = Number(audio.mimeType?.match(/rate=(\d+)/)?.[1] ?? 24000);
       return pcmToMp3(Buffer.from(audio.data, "base64"), rate);
     } catch (err) {
