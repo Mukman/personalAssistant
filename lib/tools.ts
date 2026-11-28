@@ -176,7 +176,80 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
  * Free web search using Gemini's built-in Google Search grounding
  * (included in the Gemini API free tier, with a daily limit).
  */
-async function webSearch(query: string): Promise<Record<string, unknown>> {
+export async function webSearch(query: string): Promise<Record<string, unknown>> {
+  // 1) Tavily, if you added a free TAVILY_API_KEY (1,000 searches/month, no card).
+  if (process.env.TAVILY_API_KEY) {
+    const r = await tavilySearch(query).catch((err) => {
+      console.warn("Tavily failed", err);
+      return null;
+    });
+    if (r) return r;
+  }
+  // 2) Gemini's Google Search grounding (free tier, daily limit).
+  const g = await geminiSearch(query);
+  if (g) return g;
+  // 3) DuckDuckGo results page (free, no key).
+  const d = await duckSearch(query).catch((err) => {
+    console.warn("DuckDuckGo failed", err);
+    return null;
+  });
+  if (d) return d;
+  return { ok: false, error: "Web search is unavailable right now." };
+}
+
+async function tavilySearch(query: string): Promise<Record<string, unknown> | null> {
+  const res = await fetch("https://api.tavily.com/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.TAVILY_API_KEY}` },
+    body: JSON.stringify({ query, max_results: 5, include_answer: true }),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`Tavily ${res.status}`);
+  const data = (await res.json()) as { answer?: string; results?: { title: string; url: string; content: string }[] };
+  const results = (data.results ?? []).map((r) => ({ title: r.title, url: r.url, snippet: r.content?.slice(0, 400) }));
+  return results.length || data.answer ? { answer: data.answer, results } : null;
+}
+
+function decodeHtml(s: string): string {
+  return s
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;|&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function duckSearch(query: string): Promise<Record<string, unknown> | null> {
+  const res = await fetch("https://html.duckduckgo.com/html/", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "User-Agent": "Mozilla/5.0 (compatible; PersonalAssistant/1.0)",
+    },
+    body: new URLSearchParams({ q: query }).toString(),
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!res.ok) throw new Error(`DuckDuckGo ${res.status}`);
+  const html = await res.text();
+  const results: { title: string; url: string; snippet: string }[] = [];
+  const re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) && results.length < 6) {
+    let url = m[1];
+    const uddg = url.match(/uddg=([^&]+)/);
+    if (uddg) url = decodeURIComponent(uddg[1]);
+    if (url.includes("duckduckgo.com/y.js")) continue; // ads
+    results.push({ title: decodeHtml(m[2]), url, snippet: decodeHtml(m[3]) });
+  }
+  if (!results.length) console.warn("DuckDuckGo returned no parsable results");
+  return results.length ? { results, note: "Search result snippets; summarise them for the user." } : null;
+}
+
+async function geminiSearch(query: string): Promise<Record<string, unknown> | null> {
   const apiKey = process.env.GEMINI_API_KEY!;
   for (const model of ["gemini-flash-lite-latest", "gemini-flash-latest", "gemini-2.5-flash"]) {
     try {
@@ -191,7 +264,9 @@ async function webSearch(query: string): Promise<Record<string, unknown>> {
         signal: AbortSignal.timeout(20000),
       });
       if (!res.ok) {
-        console.warn(`web_search ${model} failed ${res.status}`);
+        console.warn(`web_search ${model} failed ${res.status}: ${(await res.text()).slice(0, 300)}`);
+        // Grounding quota is shared across models; if one is rate limited, skip to the free fallback.
+        if (res.status === 429) break;
         continue;
       }
       const data = (await res.json()) as {
@@ -211,7 +286,7 @@ async function webSearch(query: string): Promise<Record<string, unknown>> {
       console.warn(`web_search ${model} error`, err);
     }
   }
-  return { ok: false, error: "Web search is unavailable right now." };
+  return null;
 }
 
 /** Text block describing saved memories, added to the system prompt. */
