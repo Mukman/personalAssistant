@@ -87,6 +87,8 @@ It now opens full-screen from your home screen like any other app. Your web chat
 - **Repeating reminders:** "remind me every Monday at 8am to plan my week" (daily, weekdays, weekly or monthly).
 - **Morning message:** "send me a morning brief at 7:00". Every day it sends today's reminders, the weather and top news.
 - **Voice replies:** send the bot a voice message and it answers with a voice note too. Say "always reply with voice" or "stop voice replies" to change it.
+- **Talk to it like Siri (web app):** tap the sound-wave button next to 📎 to start a hands-free conversation. Speak, it answers out loud, then it listens again. Say "stop" (or "goodbye") or tap × to end. Tap the circle while it's talking to interrupt it. On Android you can also long-press the app icon and pick **Talk** to jump straight in.
+- **Read replies aloud (web app):** tap the speaker button at the top to have every reply spoken, or tap **Listen** under any reply.
 - **Phone notifications:** in the web app, open ⚙ and tap **Turn on notifications**, and reminders will pop up on your phone too. (On iPhone, add the app to your Home Screen first.)
 
 **Telegram commands**
@@ -101,6 +103,9 @@ It now opens full-screen from your home screen like any other app. Your web chat
 
 - Tap a suggestion or type a message. Press Enter to send, Shift+Enter for a new line.
 - **New chat** clears the conversation.
+- Voice uses your phone or browser's own built-in speech, so it's free and needs no keys. It works best in **Chrome** (Android, computer) and **Safari** (iPhone). Firefox can read replies aloud but can't listen.
+
+> **About "Hey Siri"-style wake words:** a web app can only use the microphone while it is open on screen. Phones don't allow web apps (or Telegram bots) to listen in the background for a wake word, so you open the app (or the **Talk** shortcut) and tap once to start talking. While a hands-free conversation is going, the app keeps your screen on; if you switch apps or lock the phone, the conversation ends.
 
 ---
 
@@ -142,6 +147,8 @@ These features need a free Supabase database:
 | Bot says "this is a private assistant" | Send `/myid` to the bot and make sure that number is in `ALLOWED_TELEGRAM_USER_IDS`, then redeploy. |
 | "GEMINI_API_KEY setting is missing" | Add the key in Vercel and **redeploy**. |
 | "The AI service rejected the request" | Check the Gemini key was pasted fully. If you set `GEMINI_MODEL`, remove it to use the default. |
+| Hands-free mode says it can't hear you | Allow the microphone for the app: on Android, Chrome > ⋮ > Settings > Site settings > Microphone; on iPhone, Settings > Safari > Microphone. |
+| Replies aren't read aloud on iPhone | Turn off silent mode (the switch on the side) and turn the volume up. |
 | Web app keeps asking for a password | It must match `APP_PASSWORD` exactly (it's case-sensitive). |
 
 To see error details: Vercel project > **Logs**.

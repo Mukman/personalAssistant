@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { FormattedText } from "./formatted-text";
 import { SettingsPanel } from "./settings-panel";
 import { fileToAttachment, type PendingFile } from "./files";
-import { useSpeech } from "./speech";
+import { canListen, canSpeak, listenOnce, MicBlockedError, Speaker, unlockSpeech, useSpeech } from "./speech";
 
 type Role = "user" | "assistant";
 interface Msg {
@@ -15,6 +15,12 @@ interface Msg {
 
 const HISTORY_KEY = "assistant.history.v1";
 const PASSWORD_KEY = "assistant.password.v1";
+const SPEAK_KEY = "assistant.speakReplies.v1";
+
+/** Saying one of these in hands-free mode ends the conversation. */
+const STOP_WORDS = /^(stop|stop listening|goodbye|bye|bye bye|that's all|that is all|thanks that's all|cancel|never mind|nevermind)[.!]?$/i;
+
+type TalkState = "off" | "idle" | "listening" | "thinking" | "speaking";
 
 function load<T>(key: string, fallback: T): T {
   try {
@@ -57,6 +63,15 @@ export default function Home() {
   const fileRef = useRef<HTMLInputElement>(null);
   const speech = useSpeech((text) => setInput((prev) => (prev ? `${prev.trimEnd()} ${text}` : text)));
   const endRef = useRef<HTMLDivElement>(null);
+  const [speakReplies, setSpeakReplies] = useState(false);
+  const [voiceOk, setVoiceOk] = useState({ listen: false, speak: false });
+  const [talk, setTalk] = useState<TalkState>("off");
+  const [heard, setHeard] = useState("");
+  const talkOn = useRef(false);
+  const talkRun = useRef(0);
+  const speaker = useRef<Speaker | null>(null);
+  const listener = useRef<ReturnType<typeof listenOnce> | null>(null);
+  const wakeLock = useRef<{ release(): Promise<void> } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   // Load saved history and check whether a password is required.
@@ -65,13 +80,27 @@ export default function Home() {
     const saved = load<string>(PASSWORD_KEY, "");
     setPassword(saved);
     checkAccess(saved);
+    setSpeakReplies(load<boolean>(SPEAK_KEY, false));
+    setVoiceOk({ listen: canListen(), speak: canSpeak() });
+    // Opened from the "Talk" home-screen shortcut: show the voice screen.
+    if (new URLSearchParams(location.search).get("talk")) {
+      setTalk("idle");
+      history.replaceState(null, "", "/");
+    }
 
     const onPrompt = (e: Event) => {
       e.preventDefault();
       setInstallEvent(e as BeforeInstallPromptEvent);
     };
     window.addEventListener("beforeinstallprompt", onPrompt);
-    return () => window.removeEventListener("beforeinstallprompt", onPrompt);
+    // The phone stops the microphone when the app is hidden, so end hands-free mode.
+    const onHide = () => document.hidden && talkOn.current && stopTalk();
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onPrompt);
+      document.removeEventListener("visibilitychange", onHide);
+      speaker.current?.stop();
+    };
   }, []);
 
   useEffect(() => {
@@ -120,9 +149,14 @@ export default function Home() {
   }
 
   const send = useCallback(
-    async (text: string) => {
+    async (text: string, opts: { voice?: boolean } = {}) => {
       const typed = text.trim();
       if ((!typed && !files.length) || busy) return;
+      const voice = Boolean(opts.voice || speakReplies) && canSpeak();
+      speaker.current?.stop();
+      const sp = voice ? new Speaker() : null;
+      speaker.current = sp;
+      let spoken: Promise<void> | undefined;
       if (speech.listening) speech.stop();
       const sending = files;
       const label = sending.map((f) => `📎 ${f.name}`).join("\n");
@@ -160,20 +194,117 @@ export default function Home() {
           text += value;
           const current = text;
           setMessages((prev) => [...prev.slice(0, -1), { role: "assistant", content: current }]);
+          if (sp) {
+            sp.feed(current);
+            if (talkOn.current) setTalk("speaking");
+          }
         }
+        spoken = sp?.finish(text);
       } catch (err) {
         const msg =
           err instanceof TypeError
             ? "You seem to be offline. Check your connection and try again."
             : (err as Error).message;
         setMessages((prev) => [...prev.filter((m) => m.content), { role: "assistant", content: msg, error: true }]);
+        if (sp) {
+          if (talkOn.current) setTalk("speaking");
+          spoken = sp.finish(msg);
+        }
       } finally {
         setBusy(false);
-        inputRef.current?.focus();
+        if (!talkOn.current) inputRef.current?.focus();
       }
+      // Hands-free mode waits for the reply to be read out before listening again.
+      await spoken;
     },
-    [busy, messages, password, files, speech],
+    [busy, messages, password, files, speech, speakReplies],
   );
+  const sendRef = useRef(send);
+  sendRef.current = send;
+
+  /** Hands-free: listen, answer out loud, then listen again, until told to stop. */
+  async function startTalk() {
+    if (talkOn.current) return;
+    if (speech.listening) speech.stop();
+    unlockSpeech();
+    talkOn.current = true;
+    const run = ++talkRun.current; // an older loop still finishing a reply must not carry on
+    const active = () => talkOn.current && talkRun.current === run;
+    // Keep the screen on while talking (a nice-to-have, so don't wait for it).
+    navigator.wakeLock
+      ?.request("screen")
+      .then((lock) => {
+        if (talkRun.current === run && talkOn.current) wakeLock.current = lock;
+        else lock.release().catch(() => {});
+      })
+      .catch(() => {});
+    let misses = 0;
+    while (active()) {
+      setTalk("listening");
+      setHeard("");
+      let said = "";
+      try {
+        listener.current = listenOnce(setHeard);
+        said = await listener.current.result;
+      } catch (err) {
+        stopTalk();
+        alert(
+          err instanceof MicBlockedError
+            ? "Please allow microphone access to talk to your assistant."
+            : "Voice input isn't available in this browser. Try Chrome or Safari.",
+        );
+        return;
+      } finally {
+        listener.current = null;
+      }
+      if (!active()) return;
+      if (!said) {
+        // Nobody said anything for a while: go quiet to save battery.
+        if (++misses >= 3) stopTalk("idle");
+        continue;
+      }
+      misses = 0;
+      if (STOP_WORDS.test(said)) {
+        stopTalk();
+        return;
+      }
+      setTalk("thinking");
+      await sendRef.current(said, { voice: true });
+    }
+  }
+
+  function stopTalk(next: TalkState = "off") {
+    talkOn.current = false;
+    listener.current?.cancel();
+    speaker.current?.stop();
+    wakeLock.current?.release().catch(() => {});
+    wakeLock.current = null;
+    setHeard("");
+    setTalk(next);
+  }
+
+  /** Tapping the big circle: start, finish speaking, or interrupt the reply. */
+  function tapOrb() {
+    if (talk === "idle") startTalk();
+    else if (talk === "listening") listener.current?.finish();
+    else if (talk === "speaking") speaker.current?.stop();
+  }
+
+  function toggleSpeakReplies() {
+    const next = !speakReplies;
+    setSpeakReplies(next);
+    save(SPEAK_KEY, next);
+    if (next) unlockSpeech();
+    else speaker.current?.stop();
+  }
+
+  function readAloud(text: string) {
+    speaker.current?.stop();
+    unlockSpeech();
+    const sp = new Speaker();
+    speaker.current = sp;
+    sp.finish(text);
+  }
 
   function newChat() {
     if (messages.length && !confirm("Start a new chat? The current conversation will be cleared.")) return;
@@ -221,7 +352,7 @@ export default function Home() {
   }
 
   return (
-    <main className="app">
+    <main className={`app${talk !== "off" ? " talking" : ""}`}>
       <header className="bar">
         <div className="brand">
           <img src="/icons/icon.svg" alt="" width={28} height={28} />
@@ -231,6 +362,26 @@ export default function Home() {
           {installEvent && (
             <button className="ghost" onClick={install}>
               Install app
+            </button>
+          )}
+          {voiceOk.speak && (
+            <button
+              className={`ghost icon${speakReplies ? " on" : ""}`}
+              onClick={toggleSpeakReplies}
+              aria-pressed={speakReplies}
+              aria-label={speakReplies ? "Stop reading replies aloud" : "Read replies aloud"}
+              title={speakReplies ? "Replies are read aloud (tap to turn off)" : "Read replies aloud"}
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d={
+                    speakReplies
+                      ? "M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.06a7 7 0 0 1 0 13.48v2.06a9 9 0 0 0 0-17.6z"
+                      : "M3 9v6h4l5 5V4L7 9H3zm13.6 3 2.7-2.7-1.4-1.4-2.7 2.7-2.7-2.7-1.4 1.4 2.7 2.7-2.7 2.7 1.4 1.4 2.7-2.7 2.7 2.7 1.4-1.4z"
+                  }
+                />
+              </svg>
             </button>
           )}
           <button className="ghost" onClick={newChat} aria-label="New chat">
@@ -280,6 +431,11 @@ export default function Home() {
                 title="Copy"
               >
                 Copy
+              </button>
+            )}
+            {m.role === "assistant" && !m.error && voiceOk.speak && (
+              <button className="copy speak" onClick={() => readAloud(m.content)} aria-label="Read this reply aloud" title="Read aloud">
+                Listen
               </button>
             )}
           </div>
@@ -336,6 +492,20 @@ export default function Home() {
             />
           </svg>
         </button>
+        {voiceOk.listen && (
+          <button
+            type="button"
+            className="ghost round"
+            onClick={startTalk}
+            aria-label="Talk hands-free"
+            title="Talk hands-free: speak, hear the answer, keep talking"
+            disabled={busy}
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path fill="currentColor" d="M7 18h2V6H7v12zm4 4h2V2h-2v20zm-8-8h2v-4H3v4zm12 4h2V6h-2v12zm4-8v4h2v-4h-2z" />
+            </svg>
+          </button>
+        )}
         <textarea
           ref={inputRef}
           value={input}
@@ -373,6 +543,31 @@ export default function Home() {
           </button>
         )}
       </form>
+
+      {talk !== "off" && (
+        <div className="talk" role="dialog" aria-label="Hands-free conversation">
+          <button className="talk-close" onClick={() => stopTalk()} aria-label="End conversation">
+            ×
+          </button>
+          <button className={`orb ${talk}`} onClick={tapOrb} aria-label={TALK_LABELS[talk]} disabled={talk === "thinking"}>
+            <span />
+          </button>
+          <p className="talk-status">{voiceOk.listen ? TALK_LABELS[talk] : "Voice input isn't supported in this browser. Try Chrome or Safari."}</p>
+          <p className="talk-heard">{heard || "\u00a0"}</p>
+          <p className="talk-note muted">
+            Say “stop” or tap × to end. Hands-free works while the app is open: phones don't let web apps listen for a wake
+            word like “Hey Siri” when they're closed.
+          </p>
+        </div>
+      )}
     </main>
   );
 }
+
+const TALK_LABELS: Record<TalkState, string> = {
+  off: "",
+  idle: "Tap the circle to start talking",
+  listening: "Listening… (tap when you're done)",
+  thinking: "Thinking…",
+  speaking: "Speaking… (tap to interrupt)",
+};
