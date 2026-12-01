@@ -167,6 +167,8 @@ button { cursor: pointer; }
 .talk-close:hover { color: var(--text); background: var(--bg); }
 .talk-status { margin: 10px 0 0; font-weight: 600; }
 .talk-heard { margin: 0; min-height: 1.4em; max-width: 100%; font-size: 17px; overflow-wrap: anywhere; }
+.talk-option { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 14px; cursor: pointer; }
+.talk-option input { width: 18px; height: 18px; accent-color: var(--accent); }
 .talk-note { margin: 6px 0 0; font-size: 12px; max-width: 460px; line-height: 1.4; }
 
 .orb {

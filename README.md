@@ -87,7 +87,7 @@ It now opens full-screen from your home screen like any other app. Your web chat
 - **Repeating reminders:** "remind me every Monday at 8am to plan my week" (daily, weekdays, weekly or monthly).
 - **Morning message:** "send me a morning brief at 7:00". Every day it sends today's reminders, the weather and top news.
 - **Voice replies:** send the bot a voice message and it answers with a voice note too. Say "always reply with voice" or "stop voice replies" to change it.
-- **Talk to it like Siri (web app):** tap the sound-wave button next to 📎 to start a hands-free conversation. Speak, it answers out loud, then it listens again. Say "stop" (or "goodbye") or tap × to end. Tap the circle while it's talking to interrupt it. On Android you can also long-press the app icon and pick **Talk** to jump straight in.
+- **Talk to it like Siri (web app):** tap the sound-wave button next to 📎 to start a hands-free conversation. Speak, it answers out loud, then it listens again. Say "stop" (or "goodbye") or tap × to end. Tap the circle while it's talking to interrupt it. On Android you can also long-press the app icon and pick **Talk**, or open `/talk` (for example `https://your-app.vercel.app/talk`), to start talking straight away. To call it by voice ("Hey Google, open ...") or with a side button, see **[docs/android-hands-free.md](docs/android-hands-free.md)**.
 - **Read replies aloud (web app):** tap the speaker button at the top to have every reply spoken, or tap **Listen** under any reply.
 - **Phone notifications:** in the web app, open ⚙ and tap **Turn on notifications**, and reminders will pop up on your phone too. (On iPhone, add the app to your Home Screen first.)
 
@@ -105,7 +105,7 @@ It now opens full-screen from your home screen like any other app. Your web chat
 - **New chat** clears the conversation.
 - Voice uses your phone or browser's own built-in speech, so it's free and needs no keys. It works best in **Chrome** (Android, computer) and **Safari** (iPhone). Firefox can read replies aloud but can't listen.
 
-> **About "Hey Siri"-style wake words:** a web app can only use the microphone while it is open on screen. Phones don't allow web apps (or Telegram bots) to listen in the background for a wake word, so you open the app (or the **Talk** shortcut) and tap once to start talking. While a hands-free conversation is going, the app keeps your screen on; if you switch apps or lock the phone, the conversation ends.
+> **About "Hey Siri"-style wake words:** a web app can only use the microphone while it is open on screen. Phones don't allow web apps (or Telegram bots) to listen in the background for a wake word, so you open the app (or the **Talk** shortcut, or the `/talk` link) and it starts listening. Tick **"Start talking as soon as I open the app"** on the voice screen to make every launch hands-free. While a hands-free conversation is going, the app keeps your screen on; if you switch apps or lock the phone, the conversation ends.
 
 ---
 
