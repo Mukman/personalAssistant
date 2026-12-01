@@ -1,6 +1,11 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Short, easy link for voice launch (Google Assistant routines, home-screen shortcuts):
+  // /talk opens the app and starts a hands-free conversation straight away.
+  async redirects() {
+    return [{ source: "/talk", destination: "/?talk=1", permanent: false }];
+  },
   async headers() {
     return [
       {

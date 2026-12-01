@@ -16,6 +16,7 @@ interface Msg {
 const HISTORY_KEY = "assistant.history.v1";
 const PASSWORD_KEY = "assistant.password.v1";
 const SPEAK_KEY = "assistant.speakReplies.v1";
+const TALK_ON_OPEN_KEY = "assistant.talkOnOpen.v1";
 
 /** Saying one of these in hands-free mode ends the conversation. */
 const STOP_WORDS = /^(stop|stop listening|goodbye|bye|bye bye|that's all|that is all|thanks that's all|cancel|never mind|nevermind)[.!]?$/i;
@@ -73,6 +74,8 @@ export default function Home() {
   const listener = useRef<ReturnType<typeof listenOnce> | null>(null);
   const wakeLock = useRef<{ release(): Promise<void> } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const autoTalk = useRef(false);
+  const [talkOnOpen, setTalkOnOpen] = useState(false);
 
   // Load saved history and check whether a password is required.
   useEffect(() => {
@@ -82,8 +85,12 @@ export default function Home() {
     checkAccess(saved);
     setSpeakReplies(load<boolean>(SPEAK_KEY, false));
     setVoiceOk({ listen: canListen(), speak: canSpeak() });
-    // Opened from the "Talk" home-screen shortcut: show the voice screen.
-    if (new URLSearchParams(location.search).get("talk")) {
+    // Opened from the "Talk" shortcut, /talk, or "Hey Google, open ...": start listening right away.
+    // Or "start talking whenever I open the app" is on, so "Hey Google, open <app>" is enough.
+    const openTalk = load<boolean>(TALK_ON_OPEN_KEY, false);
+    setTalkOnOpen(openTalk);
+    if (new URLSearchParams(location.search).get("talk") || openTalk) {
+      autoTalk.current = true;
       setTalk("idle");
       history.replaceState(null, "", "/");
     }
@@ -102,6 +109,14 @@ export default function Home() {
       speaker.current?.stop();
     };
   }, []);
+
+  // Hands-free launch: once the app is unlocked, start the listen/answer loop without a tap.
+  useEffect(() => {
+    if (status !== "ready" || !autoTalk.current) return;
+    autoTalk.current = false;
+    if (canListen()) startTalk({ auto: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
 
   useEffect(() => {
     save(
@@ -223,7 +238,7 @@ export default function Home() {
   sendRef.current = send;
 
   /** Hands-free: listen, answer out loud, then listen again, until told to stop. */
-  async function startTalk() {
+  async function startTalk({ auto = false } = {}) {
     if (talkOn.current) return;
     if (speech.listening) speech.stop();
     unlockSpeech();
@@ -247,6 +262,11 @@ export default function Home() {
         listener.current = listenOnce(setHeard);
         said = await listener.current.result;
       } catch (err) {
+        // Started by itself (no tap yet) and the phone said no: wait for a tap instead of nagging.
+        if (auto && !(err instanceof MicBlockedError)) {
+          stopTalk("idle");
+          return;
+        }
         stopTalk();
         alert(
           err instanceof MicBlockedError
@@ -288,6 +308,12 @@ export default function Home() {
     if (talk === "idle") startTalk();
     else if (talk === "listening") listener.current?.finish();
     else if (talk === "speaking") speaker.current?.stop();
+  }
+
+  function toggleTalkOnOpen() {
+    const next = !talkOnOpen;
+    setTalkOnOpen(next);
+    save(TALK_ON_OPEN_KEY, next);
   }
 
   function toggleSpeakReplies() {
@@ -496,7 +522,7 @@ export default function Home() {
           <button
             type="button"
             className="ghost round"
-            onClick={startTalk}
+            onClick={() => startTalk()}
             aria-label="Talk hands-free"
             title="Talk hands-free: speak, hear the answer, keep talking"
             disabled={busy}
@@ -549,11 +575,14 @@ export default function Home() {
           <button className="talk-close" onClick={() => stopTalk()} aria-label="End conversation">
             ×
           </button>
-          <button className={`orb ${talk}`} onClick={tapOrb} aria-label={TALK_LABELS[talk]} disabled={talk === "thinking"}>
+          <button className={`orb ${talk}`} onClick={() => tapOrb()} aria-label={TALK_LABELS[talk]} disabled={talk === "thinking"}>
             <span />
           </button>
           <p className="talk-status">{voiceOk.listen ? TALK_LABELS[talk] : "Voice input isn't supported in this browser. Try Chrome or Safari."}</p>
           <p className="talk-heard">{heard || "\u00a0"}</p>
+          <label className="talk-option">
+            <input type="checkbox" checked={talkOnOpen} onChange={toggleTalkOnOpen} /> Start talking as soon as I open the app
+          </label>
           <p className="talk-note muted">
             Say “stop” or tap × to end. Hands-free works while the app is open: phones don't let web apps listen for a wake
             word like “Hey Siri” when they're closed.
