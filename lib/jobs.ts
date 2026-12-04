@@ -302,7 +302,15 @@ export async function fetchJobs(sourcesRaw: string, keywords?: string): Promise<
 
   // Newest first when we know the date.
   all.sort((a, b) => (Date.parse(b.posted ?? "") || 0) - (Date.parse(a.posted ?? "") || 0));
-  const filtered = all.filter((j) => matches(j, words));
+  // Many channels repost the same ad: keep the first (newest) copy of each title.
+  const seenTitles = new Set<string>();
+  const unique = all.filter((j) => {
+    const key = j.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+    if (seenTitles.has(key)) return false;
+    seenTitles.add(key);
+    return true;
+  });
+  const filtered = unique.filter((j) => matches(j, words));
 
   if (filtered.length) {
     return {
