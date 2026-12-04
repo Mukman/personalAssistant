@@ -26,6 +26,10 @@ export interface Profile {
   morning_brief_time: string;
   /** When the bot answers with a voice note: "auto" (when you send voice), "always" or "off". */
   voice_replies: string;
+  /** Public Telegram job channels (@name or t.me links) and/or job website links, comma separated. */
+  job_sources: string;
+  /** Comma-separated words a job must mention to be shown (empty = show all). */
+  job_keywords: string;
 }
 
 export const PROFILE_KEYS: (keyof Profile)[] = [
@@ -36,6 +40,8 @@ export const PROFILE_KEYS: (keyof Profile)[] = [
   "timezone",
   "morning_brief_time",
   "voice_replies",
+  "job_sources",
+  "job_keywords",
 ];
 
 export function defaultProfile(): Profile {
@@ -47,6 +53,8 @@ export function defaultProfile(): Profile {
     timezone: process.env.TIMEZONE?.trim() || "Africa/Nairobi",
     morning_brief_time: "",
     voice_replies: "auto",
+    job_sources: process.env.JOB_SOURCES?.trim() || "",
+    job_keywords: process.env.JOB_KEYWORDS?.trim() || "",
   };
 }
 

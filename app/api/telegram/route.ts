@@ -8,6 +8,7 @@ import { safeEqual } from "@/lib/security";
 import { formatLocal, getProfile, listNotes, listUpcomingReminders } from "@/lib/store";
 import { downloadFile, MAX_DOWNLOAD_BYTES, sendMessage, sendRecording, sendTyping, sendVoice } from "@/lib/telegram";
 import { speak } from "@/lib/tts";
+import { fetchJobs, formatJobs } from "@/lib/jobs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -52,11 +53,13 @@ const HELP = [
   "• change my personality: \"call me Mukk and be more casual\"",
   "• repeat reminders: \"remind me every Monday at 8am to plan my week\"",
   "• send a morning message: \"send me a morning brief at 7:00\"",
+  "• show the latest jobs from your Telegram job channels: \"use @channelname for jobs, only network engineer\", then /jobs",
   "• answer by voice when you send me a voice message (\"always reply with voice\" / \"stop voice replies\")",
   "",
   "Commands:",
   "/memory - what I remember about you",
   "/reminders - upcoming reminders",
+  "/jobs - latest jobs (add words to filter: /jobs network)",
   "/reset - forget our recent conversation",
   "/myid - show your Telegram user id",
   "/help - show this message",
@@ -134,6 +137,21 @@ export async function POST(req: Request): Promise<Response> {
         notes.length
           ? `Here's what I remember:\n\n${notes.reverse().map((n) => `• ${n.content}`).join("\n")}\n\nTo remove something, just say "forget ..."`
           : "I haven't saved anything yet. Tell me something like \"remember that I like my coffee black\".",
+      );
+      return new Response("ok");
+    }
+    const jobsCmd = text.match(/^\/jobs(?:@\w+)?(?:\s+([\s\S]+))?$/i);
+    if (jobsCmd) {
+      const profile = await getProfile();
+      await sendTyping(chatId);
+      const extra = jobsCmd[1]?.trim();
+      const keywords = extra ? (/^all$/i.test(extra) ? "" : extra) : profile.job_keywords;
+      const result = await fetchJobs(profile.job_sources, keywords);
+      await sendMessage(
+        chatId,
+        profile.job_sources
+          ? formatJobs(result)
+          : "Tell me which public Telegram job channels to watch, for example: \"use @channelname for jobs, only show network and IT jobs\". Then send /jobs.",
       );
       return new Response("ok");
     }

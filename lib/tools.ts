@@ -2,6 +2,7 @@
  * Abilities the assistant can use while answering (Gemini function calling):
  * memory/notes, reminders, profile/personality and web search.
  */
+import { fetchJobs } from "./jobs";
 import {
   addNote,
   addReminder,
@@ -99,6 +100,15 @@ export const TOOL_DECLARATIONS = [
           enum: ["auto", "always", "off"],
           description: "Telegram voice-note replies: auto (only when the user sends a voice message), always, or off.",
         },
+        job_sources: {
+          type: "string",
+          description:
+            "Where to get jobs: public Telegram channels (@name or https://t.me/name) and/or job website links, comma separated. Replaces the old list, so include the ones to keep.",
+        },
+        job_keywords: {
+          type: "string",
+          description: "Comma-separated words a job must mention to be shown, e.g. 'network engineer, IT, Addis Ababa'. Empty string shows all jobs.",
+        },
       },
     },
   },
@@ -112,6 +122,24 @@ export const TOOL_DECLARATIONS = [
         query: { type: "string", description: "Place name plus area/city, e.g. 'Chanoly Noodle Atlas, Addis Ababa'." },
       },
       required: ["query"],
+    },
+  },
+  {
+    name: "get_jobs",
+    description:
+      "Get the latest job posts from the user's saved job sources (public Telegram job channels and/or job websites). Use when the user asks about jobs, vacancies or openings.",
+    parameters: {
+      type: "object",
+      properties: {
+        sources: {
+          type: "string",
+          description: "Optional: channels/links to read instead of the saved ones, comma separated (e.g. '@somechannel').",
+        },
+        keywords: {
+          type: "string",
+          description: "Optional: comma-separated filter words. Leave out to use the saved job_keywords; pass 'all' to show everything.",
+        },
+      },
     },
   },
   {
@@ -174,6 +202,10 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
       }
       case "web_search":
         return await webSearch(String(args.query ?? ""));
+      case "get_jobs": {
+        const kw = args.keywords == null ? ctx.profile.job_keywords : String(args.keywords);
+        return await fetchJobs(String(args.sources || ctx.profile.job_sources || ""), /^all$/i.test(kw.trim()) ? "" : kw);
+      }
       case "find_place":
         return await findPlace(String(args.query ?? ""));
       default:
