@@ -82,6 +82,7 @@ It now opens full-screen from your home screen like any other app. Your web chat
 - **Remember things:** "remember my sister's birthday is 12 March". See them with `/memory` or in the app's ⚙ panel.
 - **Reminders:** "remind me to call mum at 6pm". They arrive as Telegram messages, to the minute.
 - **Web search:** "what's the weather in Nairobi today?" (uses Gemini's free Google Search, about 500 searches a day).
+- **Jobs from Telegram channels:** "use @channelname for jobs, only network and IT jobs", then send `/jobs` (or `/jobs network`, `/jobs all`) or ask "any new jobs?". It reads the latest posts of **public** channels for free through their `t.me/s/name` page, and also accepts job website links. Set the channels and keywords in the ⚙ panel too. With a morning message on, it lists new matching jobs there. After updating, open `/api/telegram/setup?secret=...` once so `/jobs` shows in the bot's menu.
 - **Voice, photos and files:** send a voice message, photo, PDF or text file. In the web app use 📎 to attach and 🎤 to speak.
 - **Personality:** "call me Mukk and be more casual", or edit it in the ⚙ panel.
 - **Repeating reminders:** "remind me every Monday at 8am to plan my week" (daily, weekdays, weekly or monthly).

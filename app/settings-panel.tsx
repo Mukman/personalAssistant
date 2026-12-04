@@ -10,6 +10,8 @@ interface Profile {
   timezone: string;
   morning_brief_time: string;
   voice_replies: string;
+  job_sources: string;
+  job_keywords: string;
 }
 interface Note {
   id: number;
@@ -28,6 +30,8 @@ const FIELDS: { key: keyof Profile; label: string; placeholder: string; long?: b
   { key: "assistant_name", label: "Assistant's name", placeholder: "Assistant" },
   { key: "assistant_style", label: "Personality and style", placeholder: "e.g. short and friendly, a bit funny, reply in Amharic", long: true },
   { key: "timezone", label: "Time zone", placeholder: "Africa/Nairobi" },
+  { key: "job_sources", label: "Job channels or sites", placeholder: "@channel1, https://t.me/channel2, jobsite.com/jobs", long: true },
+  { key: "job_keywords", label: "Job keywords (empty = all jobs)", placeholder: "network engineer, IT, Addis Ababa" },
   { key: "morning_brief_time", label: "Daily morning message (empty = off)", placeholder: "07:00", time: true },
   {
     key: "voice_replies",
