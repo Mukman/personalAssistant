@@ -75,3 +75,29 @@ It can't control your phone (send SMS, make calls, turn on the torch, open other
 - **It keeps asking for the microphone:** Android Settings → Apps → your assistant (or Chrome) → Permissions → Microphone → **Allow only while using the app**.
 - **The link opens in a Chrome tab, not the app:** the app isn't installed from that same address. Re-install it from the link in Step 1.
 - **It stops listening by itself:** after three silent turns it goes quiet to save battery. Tap the circle to start again.
+
+## Open apps and call people by voice
+
+Say (or type) things like:
+
+- "Open WhatsApp", "open YouTube", "ዋትስአፕ ክፈት"
+- "Call Abebe", "ለአበበ ደውል", "call 0911 22 33 44"
+- "WhatsApp Abebe" (opens the chat), "text Abebe" (opens an SMS)
+
+Save people first: say "save Abebe as 0911 22 33 44", or open Settings (gear icon) and tap
+**Add from my phone contacts**. If you ask to call someone who isn't saved, a button lets you pick
+them from your phone's contacts and saves them for next time.
+
+What a web app can and can't do (honest list):
+
+- Android always shows the dialer with the number filled in; you press the green call button yourself.
+- If the phone doesn't open the app by itself (phones only allow it right after a tap), a big
+  button appears: tap it once.
+- Apps that work: WhatsApp, Telegram, YouTube, Google Maps, Chrome, Google, Facebook, Messenger,
+  Instagram, TikTok, X, Spotify, Gmail/email, Phone, Messages, Play Store, Drive, LinkedIn, Zoom.
+  Any other app opens its Play Store page, where you tap **Open**.
+- Camera, Settings, Clock, Calculator and Gallery can't be opened from a website. Use
+  "Hey Google, open camera" for those.
+- In Telegram the bot can't open apps; it replies with a number or link you can tap.
+- WhatsApp links need the country code. Local numbers (starting with 0) get 251 (Ethiopia) by
+  default; change it in Settings > "Phone country code" (254 for Kenya).

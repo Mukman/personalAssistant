@@ -77,6 +77,8 @@ It now opens full-screen from your home screen like any other app. Your web chat
 
 ## Using it
 
+- **Open apps and call people:** say "open WhatsApp" or "call Abebe" in the web app (save contacts with "save Abebe as 0911 22 33 44" or from Settings). See [docs/android-hands-free.md](docs/android-hands-free.md#open-apps-and-call-people-by-voice).
+
 **What it can do (Telegram and web app)**
 
 - **Remember things:** "remember my sister's birthday is 12 March". See them with `/memory` or in the app's ⚙ panel.

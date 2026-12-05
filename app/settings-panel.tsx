@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { canPickContacts, pickContacts } from "./phone";
 
 interface Profile {
   user_name: string;
@@ -12,6 +13,11 @@ interface Profile {
   voice_replies: string;
   job_sources: string;
   job_keywords: string;
+  phone_country_code: string;
+}
+interface Contact {
+  name: string;
+  phone: string;
 }
 interface Note {
   id: number;
@@ -38,6 +44,7 @@ const FIELDS: { key: keyof Profile; label: string; placeholder: string; long?: b
   { key: "timezone", label: "Time zone", placeholder: "Africa/Nairobi" },
   { key: "job_sources", label: "Job channels or sites", placeholder: "@channel1, https://t.me/channel2, jobsite.com/jobs", long: true },
   { key: "job_keywords", label: "Job keywords (empty = all jobs)", placeholder: "network engineer, IT, Addis Ababa" },
+  { key: "phone_country_code", label: "Phone country code (for WhatsApp)", placeholder: "251 = Ethiopia, 254 = Kenya" },
   { key: "morning_brief_time", label: "Daily morning message (empty = off)", placeholder: "07:00", time: true },
   {
     key: "voice_replies",
@@ -55,11 +62,17 @@ export function SettingsPanel({
   password,
   onClose,
   onProfile,
+  onContacts,
 }: {
   password: string;
   onClose: () => void;
   onProfile: (p: Profile) => void;
+  onContacts: (c: Contact[]) => void;
 }) {
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [newName, setNewName] = useState("");
+  const [newPhone, setNewPhone] = useState("");
+  const [contactMsg, setContactMsg] = useState("");
   const [profile, setProfile] = useState<Profile | null>(null);
   const [notes, setNotes] = useState<Note[]>([]);
   const [reminders, setReminders] = useState<Reminder[]>([]);
@@ -77,6 +90,7 @@ export function SettingsPanel({
       setNotes(data.notes ?? []);
       setReminders(data.reminders ?? []);
       setTasks(data.tasks ?? []);
+      setContacts(data.contacts ?? []);
       setDatabase(Boolean(data.database));
     } catch {
       setMsg("You seem to be offline.");
@@ -114,6 +128,38 @@ export function SettingsPanel({
     if (type === "note") setNotes((n) => n.filter((x) => x.id !== id));
     else if (type === "task") setTasks((t) => t.filter((x) => x.id !== id));
     else setReminders((r) => r.filter((x) => x.id !== id));
+  }
+
+  async function addContacts(list: Contact[]) {
+    if (!list.length) return;
+    setContactMsg("");
+    try {
+      const res = await fetch("/api/data", { method: "POST", headers, body: JSON.stringify({ contacts: list }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setContacts(data.contacts);
+      onContacts(data.contacts);
+      setContactMsg(list.length === 1 ? `Saved ${list[0].name} ✓` : `Saved ${list.length} contacts ✓`);
+      setNewName("");
+      setNewPhone("");
+    } catch (err) {
+      setContactMsg((err as Error).message || "Could not save.");
+    }
+  }
+
+  async function fromPhone() {
+    try {
+      await addContacts(await pickContacts(true));
+    } catch {
+      /* picker closed */
+    }
+  }
+
+  async function removeContact(name: string) {
+    await fetch(`/api/data?type=contact&name=${encodeURIComponent(name)}`, { method: "DELETE", headers });
+    const next = contacts.filter((c) => c.name !== name);
+    setContacts(next);
+    onContacts(next);
   }
 
   const tz = profile?.timezone || undefined;
@@ -193,6 +239,54 @@ export function SettingsPanel({
         )}
 
         <Notifications password={password} />
+
+        <h3>Contacts for “call …”</h3>
+        <p className="muted small">
+          Say “call Abebe”, “WhatsApp Abebe” or “open YouTube” and I'll open it. You can also say “save Abebe as 0911 22 33 44”.
+        </p>
+        {canPickContacts() && (
+          <button type="button" className="primary" onClick={fromPhone} disabled={!database}>
+            Add from my phone contacts
+          </button>
+        )}
+        <form
+          className="row contact-add"
+          onSubmit={(e) => {
+            e.preventDefault();
+            addContacts([{ name: newName.trim(), phone: newPhone.trim() }]);
+          }}
+        >
+          <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Name" aria-label="Contact name" required />
+          <input
+            value={newPhone}
+            onChange={(e) => setNewPhone(e.target.value)}
+            placeholder="Phone number"
+            aria-label="Phone number"
+            type="tel"
+            required
+          />
+          <button className="ghost" disabled={!database}>
+            Add
+          </button>
+        </form>
+        {contactMsg && <p className="muted">{contactMsg}</p>}
+        {contacts.length ? (
+          <ul className="items">
+            {contacts.map((c) => (
+              <li key={c.name}>
+                <div>
+                  <strong>{c.name}</strong>
+                  <div className="muted">{c.phone}</div>
+                </div>
+                <button className="ghost" onClick={() => removeContact(c.name)} aria-label={`Delete ${c.name}`}>
+                  Delete
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">No contacts saved yet.</p>
+        )}
 
         <h3>To-do list</h3>
         {tasks.length ? (

@@ -9,6 +9,7 @@
 import { backupConfigured, backupRound, backupText, type Content, type Part, type RoundEvent } from "./backup-llm";
 import { dbConfigured } from "./db";
 import { formatLocal, getProfile, getSummary, localIso, type Profile } from "./store";
+import { encodeAction, extractActions, type PhoneAction } from "./phone-actions";
 import { memoryBlock, runTool, TOOL_DECLARATIONS, type ToolContext } from "./tools";
 
 export type Role = "user" | "assistant";
@@ -37,7 +38,8 @@ export interface AskOptions {
   attachments?: Attachment[];
 }
 
-async function systemPrompt(profile: Profile, chatId?: string): Promise<string> {
+async function systemPrompt(profile: Profile, options: AskOptions): Promise<string> {
+  const chatId = options.channel === "telegram" ? options.chatId : undefined;
   const now = new Date();
   const tz = profile.timezone;
   const [memories, summary] = dbConfigured()
@@ -60,6 +62,9 @@ async function systemPrompt(profile: Profile, chatId?: string): Promise<string> 
     "When the user sends a link, use read_webpage to open it before answering. Use calculate for any arithmetic beyond the trivial, and convert_currency for money conversions, instead of doing it in your head. Use get_weather (not web_search) for weather.",
     "To-dos vs reminders: things to do without a fixed time go on the to-do list (add_task); use set_reminder only when the user wants a message at a specific time.",
     "For complex requests, think step by step and use several tools in a row if needed (for example search, then read a page, then calculate).",
+    options.channel === "web"
+      ? "You can open apps on the user's Android phone and start calls, WhatsApp chats and texts to saved contacts (phone_action). Contacts are saved with save_contact. When the user says open/launch an app or call/ring/text/WhatsApp someone (Amharic: ክፈት = open, ደውል = call), use phone_action right away, then reply in a few words. Never say you can't open apps or make calls."
+      : "In Telegram you can't open apps or start calls, but phone_action gives a number or link the user can tap; share it. Contacts are saved with save_contact.",
     "You can reply with voice notes in Telegram (controlled by the voice_replies setting); never say you can't send voice.",
     "Use web_search for anything current (news, prices, weather, sports, schedules) instead of guessing.",
     "When the user asks where a place is or wants a map/location, use find_place and include the Google Maps link as a plain URL.",
@@ -259,7 +264,7 @@ async function* geminiRound(contents: Content[], system: string, smart: boolean,
  */
 export async function* askStream(history: ChatMessage[], message: string, options: AskOptions): AsyncGenerator<string> {
   const profile = await getProfile();
-  const system = await systemPrompt(profile, options.channel === "telegram" ? options.chatId : undefined);
+  const system = await systemPrompt(profile, options);
   const ctx: ToolContext = { channel: options.channel, chatId: options.chatId, profile };
   const smart = needsSmartModel(message, options.attachments);
 
@@ -315,15 +320,22 @@ export async function* askStream(history: ChatMessage[], message: string, option
 
     // Run the requested tools (in parallel), then let the model continue with the results.
     contents.push({ role: "model", parts: [...(text ? [{ text }] : []), ...calls] });
+    const actions: PhoneAction[] = [];
     const responses = await Promise.all(
       calls.map(async (call) => {
         const fc = call.functionCall as { name: string; args?: Record<string, unknown> };
         console.log(`Tool ${fc.name}`, JSON.stringify(fc.args ?? {}).slice(0, 200));
         const result = await runTool(fc.name, fc.args ?? {}, ctx);
+        // Phone actions (open app, call…) go to the app, not to the model.
+        if (result.client_action) {
+          actions.push(result.client_action as PhoneAction);
+          delete result.client_action;
+        }
         return { functionResponse: { name: fc.name, response: result } } as Part;
       }),
     );
     contents.push({ role: "user", parts: responses });
+    for (const a of actions) yield encodeAction(a);
     if (text) yield "\n\n";
   }
 
@@ -372,5 +384,6 @@ export async function generateText(prompt: string): Promise<string | null> {
 export async function ask(history: ChatMessage[], message: string, options: AskOptions): Promise<string> {
   let out = "";
   for await (const piece of askStream(history, message, options)) out += piece;
-  return out.trim();
+  // Telegram can't run phone actions; the reply already carries a tappable number or link.
+  return extractActions(out).text;
 }

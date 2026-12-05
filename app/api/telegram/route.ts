@@ -57,6 +57,7 @@ const HELP = [
   "• show the latest jobs from your Telegram job channels: \"use @channelname for jobs, only network engineer\", then /jobs",
   "• keep a to-do list: \"add renew passport to my list for Friday\", \"what's on my list?\", \"done with 2\"",
   "• read links and summarise YouTube videos: just paste the link",
+  "• save phone contacts: \"save Abebe as 0911 22 33 44\", then \"call Abebe\" gives you a number to tap (the web app can open the call and apps like WhatsApp for you)",
   "• weather forecasts, currency conversion (\"100 USD in ETB\") and exact maths",
   "• remember long chats: older messages are summarised instead of forgotten",
   "• answer by voice when you send me a voice message (\"always reply with voice\" / \"stop voice replies\")",

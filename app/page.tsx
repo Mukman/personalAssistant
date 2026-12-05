@@ -5,18 +5,32 @@ import { FormattedText } from "./formatted-text";
 import { SettingsPanel } from "./settings-panel";
 import { fileToAttachment, type PendingFile } from "./files";
 import { canListen, canSpeak, listenOnce, MicBlockedError, Speaker, unlockSpeech, useSpeech } from "./speech";
+import { canPickContacts, isAndroid, openAction, pickContacts } from "./phone";
+import {
+  actionHref,
+  actionLabel,
+  contactAction,
+  extractActions,
+  parseCommand,
+  type Contact,
+  type PhoneAction,
+} from "@/lib/phone-actions";
 
 type Role = "user" | "assistant";
 interface Msg {
   role: Role;
   content: string;
   error?: boolean;
+  /** Buttons for "open WhatsApp" / "call Abebe" (tap if the phone didn't open it by itself). */
+  actions?: PhoneAction[];
 }
 
 const HISTORY_KEY = "assistant.history.v1";
 const PASSWORD_KEY = "assistant.password.v1";
 const SPEAK_KEY = "assistant.speakReplies.v1";
 const TALK_ON_OPEN_KEY = "assistant.talkOnOpen.v1";
+const CONTACTS_KEY = "assistant.contacts.v1";
+const COUNTRY_KEY = "assistant.countryCode.v1";
 
 /** Saying one of these in hands-free mode ends the conversation. */
 const STOP_WORDS = /^(stop|stop listening|goodbye|bye|bye bye|that's all|that is all|thanks that's all|cancel|never mind|nevermind)[.!]?$/i;
@@ -46,6 +60,7 @@ interface BeforeInstallPromptEvent extends Event {
 
 const SUGGESTIONS = [
   "Plan my day: I have work 9-5, gym, and groceries",
+  "Open WhatsApp",
   "Remind me to drink water in 30 minutes",
   "What's in the news today?",
   "Remember that my favourite food is injera",
@@ -76,6 +91,10 @@ export default function Home() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const autoTalk = useRef(false);
   const [talkOnOpen, setTalkOnOpen] = useState(false);
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [countryCode, setCountryCode] = useState("251");
+  /** An app/call the phone didn't open by itself: shown as a big button in hands-free mode. */
+  const [pending, setPending] = useState<PhoneAction | null>(null);
 
   // Load saved history and check whether a password is required.
   useEffect(() => {
@@ -84,6 +103,8 @@ export default function Home() {
     setPassword(saved);
     checkAccess(saved);
     setSpeakReplies(load<boolean>(SPEAK_KEY, false));
+    setContacts(load<Contact[]>(CONTACTS_KEY, []));
+    setCountryCode(load<string>(COUNTRY_KEY, "251"));
     setVoiceOk({ listen: canListen(), speak: canSpeak() });
     // Opened from the "Talk" shortcut, /talk, or "Hey Google, open ...": start listening right away.
     // Or "start talking whenever I open the app" is on, so "Hey Google, open <app>" is enough.
@@ -143,10 +164,63 @@ export default function Home() {
   async function loadName(pw: string) {
     try {
       const res = await fetch("/api/data", { headers: { "x-app-password": pw } });
-      const data = (await res.json()) as { profile?: { assistant_name?: string } };
+      const data = (await res.json()) as {
+        profile?: { assistant_name?: string; phone_country_code?: string };
+        contacts?: Contact[];
+      };
       if (data.profile?.assistant_name) setAssistantName(data.profile.assistant_name);
+      if (data.profile?.phone_country_code) {
+        setCountryCode(data.profile.phone_country_code);
+        save(COUNTRY_KEY, data.profile.phone_country_code);
+      }
+      // Keep a copy on the phone so "call Abebe" works instantly (and offline).
+      if (Array.isArray(data.contacts)) updateContacts(data.contacts);
     } catch {
       /* offline */
+    }
+  }
+
+  function updateContacts(list: Contact[]) {
+    setContacts(list);
+    save(CONTACTS_KEY, list);
+  }
+
+  /**
+   * Open the app / call screen. Phones only allow this right after a tap, so
+   * if nothing happened, a button stays on screen to tap. Returns true if it opened.
+   */
+  async function runAction(a: PhoneAction): Promise<boolean> {
+    if (a.type === "pick_contact") {
+      setPending(a);
+      return false;
+    }
+    const ok = await openAction(a);
+    setPending(ok ? null : a);
+    return ok;
+  }
+
+  /** "Choose Abebe from my contacts": pick, save for next time, then call / message. */
+  async function pickAndRun(a: Extract<PhoneAction, { type: "pick_contact" }>, msgIndex?: number) {
+    try {
+      const [c] = await pickContacts(false);
+      if (!c) return;
+      const named = { name: a.name && !/^\+?\d/.test(a.name) ? titleCase(a.name) : c.name, phone: c.phone };
+      const next = contactAction(a.then, named, countryCode);
+      if (msgIndex != null) {
+        setMessages((prev) => prev.map((m, i) => (i === msgIndex ? { ...m, actions: [next] } : m)));
+      }
+      setPending(next);
+      fetch("/api/data", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-app-password": password },
+        body: JSON.stringify({ contacts: [named] }),
+      })
+        .then((r) => r.json())
+        .then((d: { contacts?: Contact[] }) => d.contacts && updateContacts(d.contacts))
+        .catch(() => updateContacts([...contacts.filter((x) => x.name !== named.name), named]));
+      await runAction(next);
+    } catch {
+      /* the user closed the picker */
     }
   }
 
@@ -173,6 +247,25 @@ export default function Home() {
       speaker.current = sp;
       let spoken: Promise<void> | undefined;
       if (speech.listening) speech.stop();
+
+      // "Open WhatsApp" / "Call Abebe": done right here on the phone, instantly.
+      // (Doing it before anything else keeps the tap fresh, so the phone allows it.)
+      const local = !files.length ? parseCommand(typed, contacts, countryCode) : null;
+      if (local) {
+        setMessages((prev) => [
+          ...prev.filter((m) => !m.error),
+          { role: "user", content: typed },
+          { role: "assistant", content: local.say, actions: local.action ? [local.action] : undefined },
+        ]);
+        setInput("");
+        const opened = local.action ? await runAction(local.action) : false;
+        if (sp && !opened) {
+          if (talkOn.current) setTalk("speaking");
+          await sp.finish(local.action ? `${local.say} Tap the button if it didn't open.` : local.say);
+        }
+        return;
+      }
+
       const sending = files;
       const label = sending.map((f) => `📎 ${f.name}`).join("\n");
       const content = [label, typed].filter(Boolean).join("\n");
@@ -202,19 +295,26 @@ export default function Home() {
         // Show the reply word by word as it arrives.
         setMessages((prev) => [...prev, { role: "assistant", content: "" }]);
         const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-        let text = "";
+        let raw = "";
+        let shown = "";
+        let actions: PhoneAction[] = [];
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
-          text += value;
-          const current = text;
-          setMessages((prev) => [...prev.slice(0, -1), { role: "assistant", content: current }]);
+          raw += value;
+          // Phone actions (open an app, call…) arrive hidden inside the reply.
+          ({ text: shown, actions } = extractActions(raw));
+          const msg: Msg = { role: "assistant", content: shown, actions: actions.length ? actions : undefined };
+          setMessages((prev) => [...prev.slice(0, -1), msg]);
           if (sp) {
-            sp.feed(current);
+            sp.feed(shown);
             if (talkOn.current) setTalk("speaking");
           }
         }
-        spoken = sp?.finish(text);
+        const first = actions[0];
+        const opened = first ? await runAction(first) : false;
+        if (opened) sp?.stop();
+        else spoken = sp?.finish(shown);
       } catch (err) {
         const msg =
           err instanceof TypeError
@@ -232,7 +332,7 @@ export default function Home() {
       // Hands-free mode waits for the reply to be read out before listening again.
       await spoken;
     },
-    [busy, messages, password, files, speech, speakReplies],
+    [busy, messages, password, files, speech, speakReplies, contacts, countryCode],
   );
   const sendRef = useRef(send);
   sendRef.current = send;
@@ -428,7 +528,14 @@ export default function Home() {
         <SettingsPanel
           password={password}
           onClose={() => setShowSettings(false)}
-          onProfile={(p) => p.assistant_name && setAssistantName(p.assistant_name)}
+          onProfile={(p) => {
+            if (p.assistant_name) setAssistantName(p.assistant_name);
+            if (p.phone_country_code) {
+              setCountryCode(p.phone_country_code);
+              save(COUNTRY_KEY, p.phone_country_code);
+            }
+          }}
+          onContacts={updateContacts}
         />
       )}
 
@@ -449,6 +556,9 @@ export default function Home() {
         {messages.map((m, i) => (
           <div key={i} className={`msg ${m.role}${m.error ? " error" : ""}`}>
             {m.role === "assistant" && !m.error ? <FormattedText text={m.content} /> : m.content}
+            {m.actions?.map((a, j) => (
+              <ActionButton key={j} action={a} onPick={() => a.type === "pick_contact" && pickAndRun(a, i)} />
+            ))}
             {m.role === "assistant" && !m.error && (
               <button
                 className="copy"
@@ -580,6 +690,19 @@ export default function Home() {
           </button>
           <p className="talk-status">{voiceOk.listen ? TALK_LABELS[talk] : "Voice input isn't supported in this browser. Try Chrome or Safari."}</p>
           <p className="talk-heard">{heard || "\u00a0"}</p>
+          {pending && (
+            <div className="talk-action">
+              <ActionButton
+                action={pending}
+                big
+                onPick={() => pending.type === "pick_contact" && pickAndRun(pending)}
+                onDone={() => setPending(null)}
+              />
+              <button className="ghost" onClick={() => setPending(null)}>
+                Dismiss
+              </button>
+            </div>
+          )}
           <label className="talk-option">
             <input type="checkbox" checked={talkOnOpen} onChange={toggleTalkOnOpen} /> Start talking as soon as I open the app
           </label>
@@ -590,6 +713,48 @@ export default function Home() {
         </div>
       )}
     </main>
+  );
+}
+
+function titleCase(s: string): string {
+  return s.replace(/\b\p{L}/gu, (c) => c.toUpperCase());
+}
+
+/** A tap opens the app or call (a real tap always works, even when auto-open was blocked). */
+function ActionButton({
+  action,
+  big,
+  onPick,
+  onDone,
+}: {
+  action: PhoneAction;
+  big?: boolean;
+  onPick: () => void;
+  onDone?: () => void;
+}) {
+  const cls = `action-btn${big ? " big" : ""}`;
+  if (action.type === "pick_contact") {
+    return canPickContacts() ? (
+      <button type="button" className={cls} onClick={onPick}>
+        {actionLabel(action)}
+      </button>
+    ) : (
+      <p className="muted small">
+        Say “save {action.name} as 09…” with the number, then ask again. (Picking from your contacts needs Chrome on Android.)
+      </p>
+    );
+  }
+  const href = actionHref(action, isAndroid()) ?? "#";
+  return (
+    <a
+      className={cls}
+      href={href}
+      target={href.startsWith("https://") ? "_blank" : undefined}
+      rel="noopener noreferrer"
+      onClick={() => onDone?.()}
+    >
+      {actionLabel(action)}
+    </a>
   );
 }
 
