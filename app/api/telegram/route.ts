@@ -2,10 +2,11 @@
  * Telegram webhook. Telegram sends every new message here (POST).
  * Set it up once by opening /api/telegram/setup?secret=YOUR_SECRET
  */
+import { after } from "next/server";
 import { ask, AssistantError, type Attachment } from "@/lib/assistant";
-import { addMessages, clearHistory, getHistory } from "@/lib/memory";
+import { addMessages, clearHistory, getHistory, maybeSummarize } from "@/lib/memory";
 import { safeEqual } from "@/lib/security";
-import { formatLocal, getProfile, listNotes, listUpcomingReminders } from "@/lib/store";
+import { formatLocal, getProfile, listNotes, listTasks, listUpcomingReminders } from "@/lib/store";
 import { downloadFile, MAX_DOWNLOAD_BYTES, sendMessage, sendRecording, sendTyping, sendVoice } from "@/lib/telegram";
 import { speak } from "@/lib/tts";
 import { fetchJobs, formatJobs } from "@/lib/jobs";
@@ -54,11 +55,16 @@ const HELP = [
   "• repeat reminders: \"remind me every Monday at 8am to plan my week\"",
   "• send a morning message: \"send me a morning brief at 7:00\"",
   "• show the latest jobs from your Telegram job channels: \"use @channelname for jobs, only network engineer\", then /jobs",
+  "• keep a to-do list: \"add renew passport to my list for Friday\", \"what's on my list?\", \"done with 2\"",
+  "• read links and summarise YouTube videos: just paste the link",
+  "• weather forecasts, currency conversion (\"100 USD in ETB\") and exact maths",
+  "• remember long chats: older messages are summarised instead of forgotten",
   "• answer by voice when you send me a voice message (\"always reply with voice\" / \"stop voice replies\")",
   "",
   "Commands:",
   "/memory - what I remember about you",
   "/reminders - upcoming reminders",
+  "/tasks - your to-do list",
   "/jobs - latest jobs (add words to filter: /jobs network)",
   "/reset - forget our recent conversation",
   "/myid - show your Telegram user id",
@@ -155,6 +161,18 @@ export async function POST(req: Request): Promise<Response> {
       );
       return new Response("ok");
     }
+    if (/^\/(tasks|todo)(@\w+)?$/i.test(text)) {
+      const tasks = await listTasks();
+      await sendMessage(
+        chatId,
+        tasks.length
+          ? `Your to-do list:\n\n${tasks
+              .map((t) => `${t.id}. ${t.priority === "high" ? "❗ " : ""}${t.text}${t.due ? ` (due ${t.due})` : ""}`)
+              .join("\n")}\n\nSay "done with 2" to tick one off.`
+          : "Your to-do list is empty. Try \"add call the bank to my list\".",
+      );
+      return new Response("ok");
+    }
     if (/^\/reminders(@\w+)?$/i.test(text)) {
       const [list, profile] = await Promise.all([listUpcomingReminders(), getProfile()]);
       await sendMessage(
@@ -203,6 +221,8 @@ export async function POST(req: Request): Promise<Response> {
       { role: "user", content: userText },
       { role: "assistant", content: reply },
     ]);
+    // Fold older messages into a running summary, after we've answered.
+    after(() => maybeSummarize(String(chatId)).catch((err) => console.error("Summary failed", err)));
 
     // Voice-note reply: when the user spoke to us (auto) or always, if enabled.
     const voiceMode = (await getProfile()).voice_replies;

@@ -6,8 +6,9 @@
  * so there is no extra SDK dependency.
  */
 
+import { backupConfigured, backupRound, backupText, type Content, type Part, type RoundEvent } from "./backup-llm";
 import { dbConfigured } from "./db";
-import { formatLocal, getProfile, localIso, type Profile } from "./store";
+import { formatLocal, getProfile, getSummary, localIso, type Profile } from "./store";
 import { memoryBlock, runTool, TOOL_DECLARATIONS, type ToolContext } from "./tools";
 
 export type Role = "user" | "assistant";
@@ -36,10 +37,12 @@ export interface AskOptions {
   attachments?: Attachment[];
 }
 
-async function systemPrompt(profile: Profile): Promise<string> {
+async function systemPrompt(profile: Profile, chatId?: string): Promise<string> {
   const now = new Date();
   const tz = profile.timezone;
-  const memories = dbConfigured() ? await memoryBlock() : "";
+  const [memories, summary] = dbConfigured()
+    ? await Promise.all([memoryBlock(), chatId ? getSummary(chatId) : Promise.resolve("")])
+    : ["", ""];
   return [
     `You are ${profile.assistant_name}, a friendly and capable personal AI assistant.`,
     profile.user_name ? `The user's name is ${profile.user_name}.` : "",
@@ -53,12 +56,17 @@ async function systemPrompt(profile: Profile): Promise<string> {
     "You have tools: long-term memory (save_memory/delete_memory), reminders sent by Telegram and phone notification, optionally repeating daily/weekdays/weekly/monthly (set_reminder/list_reminders/cancel_reminder), profile, personality, daily morning message time and voice-reply mode (update_profile), web search (web_search), places with Google Maps links (find_place) and the latest job posts from the user's Telegram job channels or job sites (get_jobs).",
     profile.job_sources ? `The user's saved job sources: ${profile.job_sources}${profile.job_keywords ? `; job keywords: ${profile.job_keywords}` : ""}.` : "",
     "When the user asks about jobs or vacancies, use get_jobs. If no job source is saved, ask which public Telegram channels or sites to use and save them with update_profile (job_sources).",
+    "More tools: a to-do list (add_task/list_tasks/complete_task/delete_task), live weather forecasts (get_weather), reading any web page or link and summarising YouTube videos (read_webpage), currency conversion with today's rates (convert_currency) and an exact calculator (calculate).",
+    "When the user sends a link, use read_webpage to open it before answering. Use calculate for any arithmetic beyond the trivial, and convert_currency for money conversions, instead of doing it in your head. Use get_weather (not web_search) for weather.",
+    "To-dos vs reminders: things to do without a fixed time go on the to-do list (add_task); use set_reminder only when the user wants a message at a specific time.",
+    "For complex requests, think step by step and use several tools in a row if needed (for example search, then read a page, then calculate).",
     "You can reply with voice notes in Telegram (controlled by the voice_replies setting); never say you can't send voice.",
     "Use web_search for anything current (news, prices, weather, sports, schedules) instead of guessing.",
     "When the user asks where a place is or wants a map/location, use find_place and include the Google Maps link as a plain URL.",
     "When the user shares something worth remembering long-term, save it with save_memory without asking. After using a tool, confirm briefly what you did (for reminders, say the local time).",
     "The user may send photos, PDFs, documents or voice messages. For voice messages, answer what was said (don't just transcribe unless asked).",
     memories,
+    summary ? `Summary of your earlier conversation with the user (older messages no longer shown):\n${summary}` : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -106,14 +114,24 @@ function generationConfig(model: string): Record<string, unknown> {
   return config;
 }
 
-/** Try each model in turn until one starts streaming an answer. */
-type Part = Record<string, unknown>;
-interface Content {
-  role: "user" | "model";
-  parts: Part[];
+/** Stronger free models first, for questions that need more thought. */
+const SMART_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-3.5-flash-lite"];
+
+const HARD_WORDS =
+  /\b(explain|why|how (do|does|can|should)|plan|compare|analy[sz]e|write|draft|essay|letter|email|code|program|script|debug|fix|step[- ]by[- ]step|strategy|summari[sz]e|translate|cv|resume|cover letter|proposal|report|calculate|solve|homework|business|budget|recipe|itinerary)\b/i;
+
+/**
+ * Pick the model order: quick chat goes to the fastest model, harder work
+ * (long messages, documents, writing, planning, code…) to a smarter one.
+ */
+export function needsSmartModel(message: string, attachments: Attachment[] = []): boolean {
+  if (message.length > 280) return true;
+  if (attachments.some((a) => /pdf|text\/|document/.test(a.mimeType))) return true;
+  return HARD_WORDS.test(message);
 }
 
-async function openStream(contents: Content[], system: string): Promise<Response> {
+/** Try each model in turn until one starts streaming an answer. */
+async function openStream(contents: Content[], system: string, smart = false): Promise<Response> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new AssistantError(
@@ -122,7 +140,7 @@ async function openStream(contents: Content[], system: string): Promise<Response
     );
   }
   const preferred = process.env.GEMINI_MODEL?.trim();
-  const models = [...new Set([...(preferred ? [preferred] : []), ...DEFAULT_MODELS])];
+  const models = [...new Set([...(preferred ? [preferred] : []), ...(smart ? SMART_MODELS : DEFAULT_MODELS)])];
 
   const systemInstruction = { parts: [{ text: system }] };
   const deadline = Date.now() + TOTAL_BUDGET_MS;
@@ -218,17 +236,32 @@ async function* readEvents(res: Response): AsyncGenerator<{
   }
 }
 
-const MAX_TOOL_ROUNDS = 5;
+const MAX_TOOL_ROUNDS = 6;
+
+/** One model turn on Gemini: yields text pieces and tool calls. */
+async function* geminiRound(contents: Content[], system: string, smart: boolean, flags: { blocked: boolean }): AsyncGenerator<RoundEvent> {
+  const res = await openStream(contents, system, smart);
+  for await (const data of readEvents(res)) {
+    if (data.promptFeedback?.blockReason) flags.blocked = true;
+    for (const part of data.candidates?.[0]?.content?.parts ?? []) {
+      if (part.thought) continue;
+      if (part.functionCall) yield { type: "call", part };
+      else if (typeof part.text === "string" && part.text) yield { type: "text", text: part.text };
+    }
+  }
+}
 
 /**
- * Stream the assistant's reply piece by piece, as Gemini writes it.
+ * Stream the assistant's reply piece by piece, as the model writes it.
  * Tools (memory, reminders, search…) run automatically in between.
+ * If Gemini's free quota runs out, a free backup AI takes over (if set up).
  * `history` is the earlier conversation; `message` is the new user message.
  */
 export async function* askStream(history: ChatMessage[], message: string, options: AskOptions): AsyncGenerator<string> {
   const profile = await getProfile();
-  const system = await systemPrompt(profile);
+  const system = await systemPrompt(profile, options.channel === "telegram" ? options.chatId : undefined);
   const ctx: ToolContext = { channel: options.channel, chatId: options.chatId, profile };
+  const smart = needsSmartModel(message, options.attachments);
 
   const userParts: Part[] = [];
   for (const a of options.attachments ?? []) userParts.push({ inlineData: { mimeType: a.mimeType, data: a.data } });
@@ -243,43 +276,96 @@ export async function* askStream(history: ChatMessage[], message: string, option
   ];
 
   let any = false;
-  let blocked = false;
+  const flags = { blocked: false };
+  let useBackup = false;
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    const res = await openStream(contents, system);
     let text = "";
     const calls: Part[] = [];
-    for await (const data of readEvents(res)) {
-      if (data.promptFeedback?.blockReason) blocked = true;
-      for (const part of data.candidates?.[0]?.content?.parts ?? []) {
-        if (part.thought) continue;
-        if (part.functionCall) calls.push(part);
-        else if (typeof part.text === "string" && part.text) {
-          text += part.text;
-          any = true;
-          yield part.text;
-        }
+    const run = async function* (backup: boolean): AsyncGenerator<RoundEvent> {
+      if (backup) yield* backupRound(contents, system, TOOL_DECLARATIONS, deadline);
+      else yield* geminiRound(contents, system, smart, flags);
+    };
+    let events = run(useBackup);
+    let first: IteratorResult<RoundEvent>;
+    try {
+      first = await events.next();
+    } catch (err) {
+      // Gemini is out of free quota or too busy: switch to the backup AI.
+      if (useBackup || !(err instanceof AssistantError) || !backupConfigured()) throw err;
+      console.warn(`Gemini unavailable, switching to backup AI: ${err.message.slice(0, 200)}`);
+      useBackup = true;
+      events = run(true);
+      try {
+        first = await events.next();
+      } catch (backupErr) {
+        console.error(backupErr);
+        throw err; // show the friendly Gemini message
+      }
+    }
+    for (let ev = first; !ev.done; ev = await events.next()) {
+      if (ev.value.type === "call") calls.push(ev.value.part);
+      else {
+        text += ev.value.text;
+        any = true;
+        yield ev.value.text;
       }
     }
     if (!calls.length) break;
 
-    // Run the requested tools, then let the model continue with the results.
+    // Run the requested tools (in parallel), then let the model continue with the results.
     contents.push({ role: "model", parts: [...(text ? [{ text }] : []), ...calls] });
-    const responses: Part[] = [];
-    for (const call of calls) {
-      const fc = call.functionCall as { name: string; args?: Record<string, unknown> };
-      console.log(`Tool ${fc.name}`, JSON.stringify(fc.args ?? {}).slice(0, 200));
-      const result = await runTool(fc.name, fc.args ?? {}, ctx);
-      responses.push({ functionResponse: { name: fc.name, response: result } });
-    }
+    const responses = await Promise.all(
+      calls.map(async (call) => {
+        const fc = call.functionCall as { name: string; args?: Record<string, unknown> };
+        console.log(`Tool ${fc.name}`, JSON.stringify(fc.args ?? {}).slice(0, 200));
+        const result = await runTool(fc.name, fc.args ?? {}, ctx);
+        return { functionResponse: { name: fc.name, response: result } } as Part;
+      }),
+    );
     contents.push({ role: "user", parts: responses });
     if (text) yield "\n\n";
   }
 
   if (!any) {
-    yield blocked
+    yield flags.blocked
       ? "Sorry, I can't help with that request."
       : "Sorry, I couldn't come up with a reply. Could you rephrase?";
   }
+}
+
+/** One-shot text answer with no tools (used for conversation summaries). */
+export async function generateText(prompt: string): Promise<string | null> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (apiKey) {
+    for (const model of ["gemini-flash-lite-latest", "gemini-flash-latest", "gemini-2.5-flash"]) {
+      try {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: { ...generationConfig(model), temperature: 0.3 },
+          }),
+          signal: AbortSignal.timeout(25000),
+        });
+        if (!res.ok) {
+          console.warn(`generateText ${model} failed ${res.status}`);
+          continue;
+        }
+        const data = (await res.json()) as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
+        const text = data.candidates?.[0]?.content?.parts
+          ?.filter((p) => !p.thought)
+          .map((p) => p.text ?? "")
+          .join("")
+          .trim();
+        if (text) return text;
+      } catch (err) {
+        console.warn(`generateText ${model} error`, err);
+      }
+    }
+  }
+  return backupText(prompt);
 }
 
 /** Get the whole reply at once (used by the Telegram bot). */

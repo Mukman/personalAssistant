@@ -17,6 +17,12 @@ interface Note {
   id: number;
   content: string;
 }
+interface Task {
+  id: number;
+  text: string;
+  due?: string;
+  priority?: string;
+}
 interface Reminder {
   id: number;
   text: string;
@@ -57,6 +63,7 @@ export function SettingsPanel({
   const [profile, setProfile] = useState<Profile | null>(null);
   const [notes, setNotes] = useState<Note[]>([]);
   const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [tasks, setTasks] = useState<Task[]>([]);
   const [database, setDatabase] = useState(true);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
@@ -69,6 +76,7 @@ export function SettingsPanel({
       setProfile(data.profile);
       setNotes(data.notes ?? []);
       setReminders(data.reminders ?? []);
+      setTasks(data.tasks ?? []);
       setDatabase(Boolean(data.database));
     } catch {
       setMsg("You seem to be offline.");
@@ -101,9 +109,10 @@ export function SettingsPanel({
     }
   }
 
-  async function remove(type: "note" | "reminder", id: number) {
+  async function remove(type: "note" | "reminder" | "task", id: number) {
     await fetch(`/api/data?type=${type}&id=${id}`, { method: "DELETE", headers });
     if (type === "note") setNotes((n) => n.filter((x) => x.id !== id));
+    else if (type === "task") setTasks((t) => t.filter((x) => x.id !== id));
     else setReminders((r) => r.filter((x) => x.id !== id));
   }
 
@@ -184,6 +193,26 @@ export function SettingsPanel({
         )}
 
         <Notifications password={password} />
+
+        <h3>To-do list</h3>
+        {tasks.length ? (
+          <ul className="items">
+            {tasks.map((t) => (
+              <li key={t.id}>
+                <div>
+                  {t.priority === "high" ? <strong>❗ </strong> : null}
+                  {t.text}
+                  {t.due ? <div className="muted">Due {t.due}</div> : null}
+                </div>
+                <button className="ghost" onClick={() => remove("task", t.id)} aria-label="Mark done">
+                  Done
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">Empty. Try “add renew my passport to my list”.</p>
+        )}
 
         <h3>Upcoming reminders</h3>
         {reminders.length ? (

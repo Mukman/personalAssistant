@@ -90,12 +90,19 @@ It now opens full-screen from your home screen like any other app. Your web chat
 - **Voice replies:** send the bot a voice message and it answers with a voice note too. Say "always reply with voice" or "stop voice replies" to change it.
 - **Talk to it like Siri (web app):** tap the sound-wave button next to 📎 to start a hands-free conversation. Speak, it answers out loud, then it listens again. Say "stop" (or "goodbye") or tap × to end. Tap the circle while it's talking to interrupt it. On Android you can also long-press the app icon and pick **Talk**, or open `/talk` (for example `https://your-app.vercel.app/talk`), to start talking straight away. To call it by voice ("Hey Google, open ...") or with a side button, see **[docs/android-hands-free.md](docs/android-hands-free.md)**.
 - **Read replies aloud (web app):** tap the speaker button at the top to have every reply spoken, or tap **Listen** under any reply.
+- **To-do list:** "add renew my passport to my list for Friday", "what's on my list?", "done with 2". See it with `/tasks` or in the app's ⚙ panel. The morning message mentions what's due.
+- **Links and YouTube:** paste any link and ask about it; it opens the page and reads it. For YouTube links it watches the video and summarises it (public videos).
+- **Weather:** "will it rain in Addis tomorrow?" gives a live 7-day forecast (free Open-Meteo, no key).
+- **Money and maths:** "100 USD in ETB" uses today's exchange rates; sums and percentages use an exact calculator instead of the AI guessing.
+- **Long memory of chats:** in Telegram, older messages are folded into a short summary instead of being forgotten, so it remembers what you talked about days ago. `/reset` clears it.
+- **Smarter answers:** quick chat goes to the fastest free model; writing, planning, code, documents and long questions go to a stronger free model automatically.
+- **Never stuck on "busy":** add a free `GROQ_API_KEY` (see Optional settings) and when Gemini's free limit runs out, a backup AI answers instead, with all the same tools.
 - **Phone notifications:** in the web app, open ⚙ and tap **Turn on notifications**, and reminders will pop up on your phone too. (On iPhone, add the app to your Home Screen first.)
 
 **Telegram commands**
 
 - Just type to chat. The bot remembers your recent conversation.
-- `/memory` shows what it remembers, `/reminders` shows upcoming reminders.
+- `/memory` shows what it remembers, `/reminders` shows upcoming reminders, `/tasks` shows your to-do list.
 - `/reset` clears the recent conversation (saved memories stay).
 - `/myid` shows your Telegram user id.
 - `/help` shows the commands.
@@ -119,6 +126,9 @@ Add any of these in Vercel (**Settings > Environment Variables**), then redeploy
 | `ASSISTANT_NAME` | The assistant's name, shown in the app and used in replies. |
 | `ASSISTANT_PERSONA` | Tell it about yourself, e.g. `My name is Mukk. I live in Addis Ababa. Keep answers short.` |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Keys for phone notifications. Make them with `npx web-push generate-vapid-keys`. |
+| `GROQ_API_KEY` | **Recommended.** A free backup AI for when Gemini's free limit runs out. Get a key at **https://console.groq.com/keys** (sign in with Google, click **Create API Key**, no card). |
+| `GROQ_MODEL` | Optional Groq model to try first (default `llama-3.3-70b-versatile`). |
+| `OPENROUTER_API_KEY` | Optional second backup from **https://openrouter.ai/keys**. Only free models are used, so it never costs anything. |
 | `GEMINI_MODEL` | A Gemini model to try first. Leave it out: by default the app uses fast free models (`gemini-2.5-flash`, then lighter ones if Google is busy). |
 
 ### Memory, notes, reminders and your profile (free Supabase)
@@ -164,7 +174,10 @@ To see error details: Vercel project > **Logs**.
 - `app/api/telegram/setup/route.ts` registers the webhook and the bot's command menu.
 - `app/api/chat/route.ts` is the web app's API (protected by `APP_PASSWORD`).
 - `app/page.tsx`, `app/manifest.ts` and `public/sw.js` make up the installable PWA.
-- `lib/memory.ts` stores bot history in Supabase when configured, otherwise in memory.
+- `lib/memory.ts` stores bot history in Supabase when configured, otherwise in memory, and folds older messages into a running summary.
+- `lib/tools.ts` declares the assistant's tools; `lib/skills.ts` holds the keyless ones (weather, web pages/YouTube, currency, calculator).
+- `lib/backup-llm.ts` is the OpenAI-compatible backup (Groq/OpenRouter) used when Gemini is out of quota.
+- To-dos and chat summaries are stored in the existing `assistant_settings` table, so no database changes are needed.
 
 Run locally:
 

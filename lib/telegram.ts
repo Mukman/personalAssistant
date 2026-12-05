@@ -74,6 +74,7 @@ export async function setCommands(): Promise<void> {
       { command: "reset", description: "Forget our conversation and start fresh" },
       { command: "memory", description: "Show what I remember about you" },
       { command: "reminders", description: "Show upcoming reminders" },
+      { command: "tasks", description: "Show your to-do list" },
       { command: "jobs", description: "Latest jobs from your job channels" },
       { command: "help", description: "How to use this assistant" },
       { command: "myid", description: "Show your Telegram user id" },
