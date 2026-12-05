@@ -273,3 +273,104 @@ export function localIso(date: Date, tz: string): string {
   }).format(date);
   return `${s.replace(" ", "T")}${utcOffset(tz, date)}`;
 }
+
+// ---- To-do list (stored as JSON in setting "tasks", no extra table needed) ----
+export interface Task {
+  id: number;
+  text: string;
+  /** YYYY-MM-DD, optional */
+  due?: string;
+  priority?: "high" | "normal" | "low";
+  created_at: string;
+  done_at?: string;
+}
+
+/** Task changes are read-modify-write, so run them one at a time. */
+let taskLock: Promise<unknown> = Promise.resolve();
+function withTaskLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = taskLock.then(fn, fn);
+  taskLock = run.catch(() => {});
+  return run;
+}
+
+/** `strict` (used before saving) throws on a failed read, so a glitch can't wipe the list. */
+async function readTasks(strict = true): Promise<Task[]> {
+  if (!dbConfigured()) return [];
+  try {
+    const raw = await getSetting("tasks");
+    const list = raw ? (JSON.parse(raw) as Task[]) : [];
+    return Array.isArray(list) ? list : [];
+  } catch (err) {
+    console.error("readTasks failed", err);
+    if (strict) throw err;
+    return [];
+  }
+}
+async function writeTasks(tasks: Task[]): Promise<void> {
+  // Forget finished tasks after 14 days so the list stays small.
+  const cutoff = Date.now() - 14 * 86400_000;
+  const kept = tasks.filter((t) => !t.done_at || new Date(t.done_at).getTime() > cutoff);
+  await setSetting("tasks", JSON.stringify(kept));
+}
+
+export async function listTasks(includeDone = false): Promise<Task[]> {
+  const tasks = await readTasks(false);
+  const rank = { high: 0, normal: 1, low: 2 } as const;
+  return tasks
+    .filter((t) => includeDone || !t.done_at)
+    .sort(
+      (a, b) =>
+        Number(Boolean(a.done_at)) - Number(Boolean(b.done_at)) ||
+        (a.due ?? "9999").localeCompare(b.due ?? "9999") ||
+        rank[a.priority ?? "normal"] - rank[b.priority ?? "normal"] ||
+        a.id - b.id,
+    );
+}
+export async function addTask(text: string, due?: string, priority?: Task["priority"]): Promise<Task> {
+  requireDb();
+  return withTaskLock(async () => {
+    if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) throw new Error("Due date must look like 2026-12-31.");
+    const tasks = await readTasks();
+    const task: Task = {
+      id: tasks.reduce((m, t) => Math.max(m, t.id), 0) + 1,
+      text: text.slice(0, 500),
+      ...(due ? { due } : {}),
+      ...(priority && priority !== "normal" ? { priority } : {}),
+      created_at: new Date().toISOString(),
+    };
+    await writeTasks([...tasks, task]);
+    return task;
+  });
+}
+export async function completeTask(id: number, done = true): Promise<Task | null> {
+  requireDb();
+  return withTaskLock(async () => {
+    const tasks = await readTasks();
+    const task = tasks.find((t) => t.id === Number(id));
+    if (!task) return null;
+    if (done) task.done_at = new Date().toISOString();
+    else delete task.done_at;
+    await writeTasks(tasks);
+    return task;
+  });
+}
+export async function deleteTask(id: number): Promise<boolean> {
+  requireDb();
+  return withTaskLock(async () => {
+    const tasks = await readTasks();
+    const kept = tasks.filter((t) => t.id !== Number(id));
+    if (kept.length === tasks.length) return false;
+    await writeTasks(kept);
+    return true;
+  });
+}
+
+// ---- Rolling summary of older conversation (setting "summary:<chat>") ----
+export async function getSummary(chatId: string): Promise<string> {
+  if (!dbConfigured()) return "";
+  try {
+    return (await getSetting(`summary:${chatId}`)) ?? "";
+  } catch {
+    return "";
+  }
+}

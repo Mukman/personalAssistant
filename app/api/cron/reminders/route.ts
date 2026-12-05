@@ -74,9 +74,10 @@ async function maybeMorningBrief(profile: Profile): Promise<boolean> {
     [
       "Write my short morning message for today. Use your tools:",
       "1) list_reminders and mention the ones due today (skip this part if none),",
-      "2) web_search today's weather for my city (from my profile or memories; skip if you don't know my city),",
-      "3) web_search 3 short top news headlines relevant to me and my country,",
-      "4) if I have job sources saved, get_jobs and list up to 5 of the newest matching jobs with their links (skip if none).",
+      "2) get_weather for today in my city (from my profile or memories; skip if you don't know my city),",
+      "3) list_tasks and mention tasks that are overdue or due today, plus high-priority ones (skip if none),",
+      "4) web_search 3 short top news headlines relevant to me and my country,",
+      "5) if I have job sources saved, get_jobs and list up to 5 of the newest matching jobs with their links (skip if none).",
       "Start with a warm good-morning greeting using my name. Keep it brief and easy to read on a phone.",
     ].join("\n"),
     { channel: "telegram", chatId },

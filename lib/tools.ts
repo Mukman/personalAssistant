@@ -3,8 +3,13 @@
  * memory/notes, reminders, profile/personality and web search.
  */
 import { fetchJobs } from "./jobs";
+import { calculate, convertCurrency, getWeather, readWebpage } from "./skills";
 import {
   addNote,
+  addTask,
+  completeTask,
+  deleteTask,
+  listTasks,
   addReminder,
   deleteNote,
   deleteReminder,
@@ -12,6 +17,7 @@ import {
   getReminderRepeats,
   listNotes,
   listUpcomingReminders,
+  localIso,
   NoDatabaseError,
   REPEATS,
   setReminderRepeat,
@@ -143,6 +149,90 @@ export const TOOL_DECLARATIONS = [
     },
   },
   {
+    name: "add_task",
+    description:
+      "Add an item to the user's to-do list. Use for things to do without a fixed reminder time ('add buy milk to my list', 'I need to renew my passport').",
+    parameters: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "The task, short and clear." },
+        due_date: { type: "string", description: "Optional due date as YYYY-MM-DD (convert 'Friday', 'next week' using the current date)." },
+        priority: { type: "string", enum: ["high", "normal", "low"], description: "Optional priority (default normal)." },
+      },
+      required: ["text"],
+    },
+  },
+  {
+    name: "list_tasks",
+    description: "Show the user's to-do list with ids, due dates and priorities.",
+    parameters: {
+      type: "object",
+      properties: { include_done: { type: "boolean", description: "Also show tasks finished in the last 14 days." } },
+    },
+  },
+  {
+    name: "complete_task",
+    description: "Mark a to-do item as done (or not done again with done=false). Call list_tasks first if you don't know the id.",
+    parameters: {
+      type: "object",
+      properties: { id: { type: "integer" }, done: { type: "boolean", description: "Default true." } },
+      required: ["id"],
+    },
+  },
+  {
+    name: "delete_task",
+    description: "Remove a to-do item completely by id.",
+    parameters: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
+  },
+  {
+    name: "get_weather",
+    description: "Current weather and a forecast of up to 7 days for any city or place. Use for all weather questions.",
+    parameters: {
+      type: "object",
+      properties: {
+        location: { type: "string", description: "City and country, e.g. 'Addis Ababa, Ethiopia' or 'Nairobi, Kenya'." },
+        days: { type: "integer", description: "Days of forecast, 1-7 (default 3)." },
+      },
+      required: ["location"],
+    },
+  },
+  {
+    name: "read_webpage",
+    description:
+      "Open a web page or link and read its text, or watch a YouTube video and summarise it. Use whenever the user sends a link or asks about a specific page, article or video.",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "The full link." },
+        question: { type: "string", description: "Optional: what the user wants to know about it (used for YouTube videos)." },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "convert_currency",
+    description: "Convert money between currencies using today's official exchange rates (e.g. USD to ETB, KES to EUR).",
+    parameters: {
+      type: "object",
+      properties: {
+        amount: { type: "number" },
+        from: { type: "string", description: "3-letter code, e.g. USD." },
+        to: { type: "string", description: "3-letter code, e.g. ETB." },
+      },
+      required: ["amount", "from", "to"],
+    },
+  },
+  {
+    name: "calculate",
+    description:
+      "Exact calculator. Supports + - * / % ^, brackets and sqrt, abs, round, floor, ceil, log, ln, sin, cos, tan, pi, e. Use for any arithmetic (percentages: write 15% of 200 as 0.15*200).",
+    parameters: {
+      type: "object",
+      properties: { expression: { type: "string", description: "e.g. (1200*12)*0.85 or sqrt(2)^3" } },
+      required: ["expression"],
+    },
+  },
+  {
     name: "web_search",
     description:
       "Search the web for current or factual information: news, prices, weather, sports, opening hours, recent events, or anything you are unsure about or that may have changed.",
@@ -205,6 +295,34 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
       case "get_jobs": {
         const kw = args.keywords == null ? ctx.profile.job_keywords : String(args.keywords);
         return await fetchJobs(String(args.sources || ctx.profile.job_sources || ""), /^all$/i.test(kw.trim()) ? "" : kw);
+      }
+      case "add_task": {
+        const priority = ["high", "normal", "low"].includes(String(args.priority)) ? (String(args.priority) as "high") : undefined;
+        const t = await addTask(String(args.text ?? "").trim(), args.due_date ? String(args.due_date) : undefined, priority);
+        return { ok: true, task: t };
+      }
+      case "list_tasks": {
+        const list = await listTasks(Boolean(args.include_done));
+        return {
+          tasks: list.map((t) => ({ id: t.id, text: t.text, due: t.due, priority: t.priority ?? "normal", done: Boolean(t.done_at) })),
+          today: localIso(new Date(), ctx.profile.timezone).slice(0, 10),
+        };
+      }
+      case "complete_task": {
+        const t = await completeTask(Number(args.id), args.done !== false);
+        return t ? { ok: true, task: t.text, done: Boolean(t.done_at) } : { ok: false, error: "No task with that id." };
+      }
+      case "delete_task":
+        return { ok: await deleteTask(Number(args.id)) };
+      case "get_weather":
+        return await getWeather(String(args.location ?? ""), Number(args.days ?? 3));
+      case "read_webpage":
+        return await readWebpage(String(args.url ?? ""), String(args.question ?? ""));
+      case "convert_currency":
+        return await convertCurrency(Number(args.amount), String(args.from ?? ""), String(args.to ?? ""));
+      case "calculate": {
+        const expression = String(args.expression ?? "");
+        return { expression, result: calculate(expression) };
       }
       case "find_place":
         return await findPlace(String(args.query ?? ""));

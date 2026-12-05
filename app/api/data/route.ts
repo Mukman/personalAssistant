@@ -1,12 +1,14 @@
-/** Profile, memories and reminders for the web app's settings panel. */
+/** Profile, memories, reminders and to-dos for the web app's settings panel. */
 import { isAppAuthorized } from "@/lib/auth";
 import { dbConfigured } from "@/lib/db";
 import {
+  completeTask,
   deleteNote,
   deleteReminder,
   getProfile,
   getReminderRepeats,
   listNotes,
+  listTasks,
   listUpcomingReminders,
   updateProfile,
   type Profile,
@@ -19,14 +21,15 @@ const unauthorized = () => Response.json({ error: "Wrong password." }, { status:
 
 export async function GET(req: Request): Promise<Response> {
   if (!isAppAuthorized(req)) return unauthorized();
-  const [profile, notes, list, repeats] = await Promise.all([
+  const [profile, notes, list, repeats, tasks] = await Promise.all([
     getProfile(),
     listNotes(200),
     listUpcomingReminders(),
     getReminderRepeats(),
+    listTasks(),
   ]);
   const reminders = list.map((r) => ({ ...r, repeat: repeats.get(r.id) ?? null }));
-  return Response.json({ database: dbConfigured(), profile, notes, reminders });
+  return Response.json({ database: dbConfigured(), profile, notes, reminders, tasks });
 }
 
 export async function POST(req: Request): Promise<Response> {
@@ -46,7 +49,15 @@ export async function DELETE(req: Request): Promise<Response> {
   const id = Number(url.searchParams.get("id"));
   const type = url.searchParams.get("type");
   try {
-    const ok = type === "reminder" ? await deleteReminder(id) : type === "note" ? await deleteNote(id) : false;
+    // Deleting a to-do from the panel means "done", so it can still be undone by chat.
+    const ok =
+      type === "reminder"
+        ? await deleteReminder(id)
+        : type === "note"
+          ? await deleteNote(id)
+          : type === "task"
+            ? Boolean(await completeTask(id))
+            : false;
     return Response.json({ ok });
   } catch (err) {
     return Response.json({ error: err instanceof Error ? err.message : "Could not delete." }, { status: 400 });
