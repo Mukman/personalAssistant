@@ -30,6 +30,8 @@ export interface Profile {
   job_sources: string;
   /** Comma-separated words a job must mention to be shown (empty = show all). */
   job_keywords: string;
+  /** Country calling code for local phone numbers in WhatsApp links, e.g. 251 (Ethiopia) or 254 (Kenya). */
+  phone_country_code: string;
 }
 
 export const PROFILE_KEYS: (keyof Profile)[] = [
@@ -42,6 +44,7 @@ export const PROFILE_KEYS: (keyof Profile)[] = [
   "voice_replies",
   "job_sources",
   "job_keywords",
+  "phone_country_code",
 ];
 
 export function defaultProfile(): Profile {
@@ -55,6 +58,7 @@ export function defaultProfile(): Profile {
     voice_replies: "auto",
     job_sources: process.env.JOB_SOURCES?.trim() || "",
     job_keywords: process.env.JOB_KEYWORDS?.trim() || "",
+    phone_country_code: process.env.PHONE_COUNTRY_CODE?.trim() || "251",
   };
 }
 
@@ -93,6 +97,11 @@ export async function updateProfile(changes: Partial<Profile>): Promise<Profile>
   }
   if (changes.voice_replies && !["auto", "always", "off"].includes(changes.voice_replies)) {
     throw new Error('Voice replies must be "auto", "always" or "off".');
+  }
+  if (changes.phone_country_code != null) {
+    const cc = String(changes.phone_country_code).replace(/\D/g, "");
+    if (!/^\d{1,4}$/.test(cc)) throw new Error("Country code must be 1-4 digits, e.g. 251 for Ethiopia or 254 for Kenya.");
+    for (const r of rows) if (r.key === "phone_country_code") r.value = cc;
   }
   if (rows.length) {
     await db("assistant_settings?on_conflict=key", {
@@ -373,4 +382,59 @@ export async function getSummary(chatId: string): Promise<string> {
   } catch {
     return "";
   }
+}
+
+// ---- Contacts for "call Abebe" (stored as JSON in setting "contacts") ----
+export interface SavedContact {
+  name: string;
+  phone: string;
+}
+
+/** `strict` (used before saving) throws on a failed read, so a glitch can't wipe the list. */
+async function readContacts(strict = true): Promise<SavedContact[]> {
+  if (!dbConfigured()) return [];
+  try {
+    const raw = await getSetting("contacts");
+    const list = raw ? (JSON.parse(raw) as SavedContact[]) : [];
+    return Array.isArray(list) ? list.filter((c) => c && typeof c.name === "string" && typeof c.phone === "string") : [];
+  } catch (err) {
+    console.error("readContacts failed", err);
+    if (strict) throw err;
+    return [];
+  }
+}
+
+export async function listContacts(): Promise<SavedContact[]> {
+  const list = await readContacts(false);
+  return list.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Add or update contacts (same name, ignoring case, is replaced). */
+export async function saveContacts(add: SavedContact[]): Promise<SavedContact[]> {
+  requireDb();
+  return withTaskLock(async () => {
+    const list = await readContacts();
+    for (const c of add) {
+      const name = c.name.trim().replace(/\s+/g, " ").slice(0, 80);
+      const phone = c.phone.trim().slice(0, 30);
+      if (!name || phone.replace(/\D/g, "").length < 3) throw new Error(`"${c.phone}" doesn't look like a phone number.`);
+      const i = list.findIndex((x) => x.name.toLowerCase() === name.toLowerCase());
+      if (i >= 0) list[i] = { name, phone };
+      else list.push({ name, phone });
+    }
+    if (list.length > 500) throw new Error("You can save up to 500 contacts.");
+    await setSetting("contacts", JSON.stringify(list));
+    return list;
+  });
+}
+
+export async function deleteContact(name: string): Promise<boolean> {
+  requireDb();
+  return withTaskLock(async () => {
+    const list = await readContacts();
+    const kept = list.filter((c) => c.name.toLowerCase() !== name.trim().toLowerCase());
+    if (kept.length === list.length) return false;
+    await setSetting("contacts", JSON.stringify(kept));
+    return true;
+  });
 }

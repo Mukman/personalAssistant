@@ -4,7 +4,11 @@
  */
 import { fetchJobs } from "./jobs";
 import { calculate, convertCurrency, getWeather, readWebpage } from "./skills";
+import { contactAction, findApp, findContact, isBlockedApp, openApp, storeSearch, type PhoneAction } from "./phone-actions";
 import {
+  deleteContact,
+  listContacts,
+  saveContacts,
   addNote,
   addTask,
   completeTask,
@@ -114,6 +118,10 @@ export const TOOL_DECLARATIONS = [
         job_keywords: {
           type: "string",
           description: "Comma-separated words a job must mention to be shown, e.g. 'network engineer, IT, Addis Ababa'. Empty string shows all jobs.",
+        },
+        phone_country_code: {
+          type: "string",
+          description: "Country calling code used for local phone numbers in WhatsApp links, digits only, e.g. 251 (Ethiopia) or 254 (Kenya).",
         },
       },
     },
@@ -233,6 +241,45 @@ export const TOOL_DECLARATIONS = [
     },
   },
   {
+    name: "phone_action",
+    description:
+      "Do something on the user's phone: open an app (WhatsApp, Telegram, YouTube, Maps, Facebook, Instagram, TikTok, Chrome, Gmail, Spotify, Play Store, any other app by name), start a phone call, open a WhatsApp chat or an SMS to a saved contact or a number. Use whenever the user says open/launch an app, or call/ring/phone/text/WhatsApp someone, in any language (e.g. Amharic 'ክፈት' = open, 'ደውል' = call).",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["open_app", "call", "whatsapp", "sms"] },
+        target: {
+          type: "string",
+          description: "For open_app: the app name in English (e.g. 'WhatsApp'). For call/whatsapp/sms: the contact's name as the user said it, or a phone number.",
+        },
+      },
+      required: ["action", "target"],
+    },
+  },
+  {
+    name: "save_contact",
+    description:
+      "Save or update a phone contact so the user can later say 'call <name>'. Use when the user says things like 'save Abebe as 0911223344' or 'Abebe's number is ...'. Don't also save it with save_memory.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Name as the user will say it, e.g. 'Abebe' or 'Mum'." },
+        phone: { type: "string", description: "The phone number, as given (keep a leading + if any)." },
+      },
+      required: ["name", "phone"],
+    },
+  },
+  {
+    name: "list_contacts",
+    description: "List the user's saved phone contacts.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "delete_contact",
+    description: "Delete a saved phone contact by name.",
+    parameters: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+  },
+  {
     name: "web_search",
     description:
       "Search the web for current or factual information: news, prices, weather, sports, opening hours, recent events, or anything you are unsure about or that may have changed.",
@@ -326,6 +373,16 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
       }
       case "find_place":
         return await findPlace(String(args.query ?? ""));
+      case "phone_action":
+        return await phoneAction(String(args.action ?? ""), String(args.target ?? ""), ctx);
+      case "save_contact": {
+        const list = await saveContacts([{ name: String(args.name ?? ""), phone: String(args.phone ?? "") }]);
+        return { ok: true, saved: { name: String(args.name), phone: String(args.phone) }, total_contacts: list.length };
+      }
+      case "list_contacts":
+        return { contacts: await listContacts() };
+      case "delete_contact":
+        return { ok: await deleteContact(String(args.name ?? "")) };
       default:
         return { ok: false, error: `Unknown tool ${name}` };
     }
@@ -334,6 +391,70 @@ export async function runTool(name: string, args: Args, ctx: ToolContext): Promi
     if (err instanceof NoDatabaseError) return { ok: false, error: err.message };
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/**
+ * Build the phone action. The app turns `client_action` into a button (and
+ * opens it straight away when the phone allows); Telegram gets a tappable link.
+ */
+async function phoneAction(action: string, target: string, ctx: ToolContext): Promise<Record<string, unknown>> {
+  const t = target.trim();
+  if (!t) return { ok: false, error: "Say which app or which person." };
+  const telegram = ctx.channel === "telegram";
+  if (action === "open_app") {
+    const app = findApp(t);
+    if (app) {
+      const a = openApp(app);
+      return {
+        ok: true,
+        client_action: a,
+        note: telegram
+          ? `This is Telegram, which can't open apps on the phone. Give the user this link to tap: ${app.webUrl}`
+          : `The app is opening ${app.name} (or shows a button to tap). Reply in a few words only.`,
+      };
+    }
+    if (isBlockedApp(t)) {
+      return {
+        ok: false,
+        error: `Phones don't let web apps open ${t}. Suggest saying "Hey Google, open ${t}" instead.`,
+      };
+    }
+    const a = storeSearch(t);
+    return {
+      ok: true,
+      client_action: a,
+      note: `Unknown app, so this opens the Play Store search for "${t}", where the user can tap Open. Tell them that.${
+        telegram ? ` Link: ${a.type === "open" ? a.webUrl : ""}` : ""
+      }`,
+    };
+  }
+  if (action !== "call" && action !== "whatsapp" && action !== "sms") return { ok: false, error: `Unknown action ${action}` };
+
+  const isNumber = /^\+?[\d\s\-()]{6,}$/.test(t);
+  const contact = isNumber ? { name: t, phone: t } : findContact(await listContacts(), t);
+  if (!contact) {
+    const a: PhoneAction = { type: "pick_contact", name: t, then: action };
+    return {
+      ok: false,
+      error: `No saved contact called "${t}".`,
+      ...(telegram ? {} : { client_action: a }),
+      next_step: telegram
+        ? `Ask for ${t}'s number, then save it with save_contact (e.g. "save ${t} as 0911 22 33 44").`
+        : `The app shows a button to pick ${t} from the phone's contacts. Tell the user to tap it, or to say "save ${t} as <number>".`,
+    };
+  }
+  const a = contactAction(action, contact, ctx.profile.phone_country_code);
+  const what = action === "call" ? "call" : action === "sms" ? "text message" : "WhatsApp chat";
+  return {
+    ok: true,
+    contact: contact.name,
+    client_action: a,
+    note: telegram
+      ? action !== "whatsapp"
+        ? `Telegram can't start calls or texts. Give the number on its own line so the user can tap it: ${"phone" in a ? a.phone : ""}`
+        : `Give this link so the user can tap it: ${"webUrl" in a ? a.webUrl : ""}`
+      : `The app is opening the ${what} with ${contact.name} (Android shows the dialer; the user presses the green button). Reply in a few words only.`,
+  };
 }
 
 /**
