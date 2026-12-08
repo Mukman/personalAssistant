@@ -15,12 +15,14 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * One spoken conversation: beep, listen, answer out loud, listen again...
  * until you say "stop", stay quiet, or it opens an app for you.
  *
- * Speech-to-text and text-to-speech are Android's own (free). The answer comes
+ * Speech-to-text and text-to-speech are Android's own (free). The answer is
+ * spoken sentence by sentence while it is still being written, and comes
  * from your assistant's /api/chat, so it has the same memory, reminders and tools.
  */
 class Conversation(
@@ -37,25 +39,45 @@ class Conversation(
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private var pendingSpeech: (() -> Unit)? = null
-    private var utterance = 0
+    private var ttsFailed = false
     var active = false
         private set
+
+    // Speech queue: sentences are spoken as soon as they arrive.
+    private var utterance = 0
+    private var lastQueued: String? = null
+    private var lastDone: String? = null
+    private var speechEnded = false
+    private var queuedChars = 0
+    private val waiting = mutableListOf<String>()
+    private var afterSpeech: (() -> Unit)? = null
+    private val safety = Runnable { runAfterSpeech() }
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
             main.post {
                 ttsReady = status == TextToSpeech.SUCCESS
-                if (ttsReady) {
-                    tts?.setAudioAttributes(
+                ttsFailed = !ttsReady
+                tts?.takeIf { ttsReady }?.let { engine ->
+                    engine.setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_ASSISTANT)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build(),
                     )
+                    engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {}
+                        override fun onDone(utteranceId: String?) { main.post { utteranceDone(utteranceId) } }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) { main.post { utteranceDone(utteranceId) } }
+                        override fun onError(utteranceId: String?, errorCode: Int) { main.post { utteranceDone(utteranceId) } }
+                    })
                 }
-                pendingSpeech?.invoke()
-                pendingSpeech = null
+                val queued = waiting.toList()
+                waiting.clear()
+                if (ttsReady) queued.forEach { enqueue(it) }
+                if (speechEnded && lastQueued == null) runAfterSpeech()
+                else if (speechEnded) main.postDelayed(safety, 4_000L + queuedChars * 90L)
             }
         }
     }
@@ -64,6 +86,8 @@ class Conversation(
         if (active) return
         active = true
         history.clear()
+        // Wake the server up while you're still talking.
+        Thread { client.warmUp() }.start()
         beep()
         // Wait for the beep to finish so it isn't heard as speech.
         main.postDelayed({ listen() }, 250)
@@ -72,6 +96,7 @@ class Conversation(
     fun stop() {
         if (!active) return
         tts?.stop()
+        afterSpeech = null
         finish()
     }
 
@@ -110,6 +135,9 @@ class Conversation(
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            // Stop listening sooner after you finish talking (some phones ignore this).
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
         if (prefs.language.isNotEmpty()) intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.language)
         r.startListening(intent)
     }
@@ -134,55 +162,99 @@ class Conversation(
 
         onStatus("Thinking…")
         val snapshot = history.toList()
+        val hadAction = AtomicBoolean(false)
+        // After opening an app or a call, stop listening so it doesn't hear the call.
+        beginSpeech {
+            if (prefs.keepTalking && !hadAction.get()) { beep(); main.postDelayed({ listen() }, 250) } else finish()
+        }
+        val stream = SentenceStream(
+            onSentence = { s -> main.post { if (active) enqueue(Replies.forSpeech(s)) } },
+            onAction = { a ->
+                hadAction.set(true)
+                main.post { if (active) phone.runServerActions(listOf(a)) }
+            },
+        )
         io.execute {
-            val result = runCatching { client.ask(text, snapshot) }
-            main.post { onReply(text, result) }
+            val result = runCatching {
+                client.ask(text, snapshot) { stream.add(it) }
+                stream.end()
+            }
+            main.post {
+                if (!active) return@post
+                result.onSuccess {
+                    val full = stream.full.toString().trim()
+                    history.add("user" to text)
+                    if (full.isNotEmpty()) history.add("assistant" to full)
+                    onStatus("Assistant: ${full.take(200)}")
+                    if (lastQueued == null && waiting.isEmpty()) enqueue(if (hadAction.get()) "Done." else "Sorry, I didn't get an answer.")
+                }.onFailure { e ->
+                    val msg = if (e is AssistantException) e.message else "I couldn't reach your assistant. Check the internet connection."
+                    enqueue(msg ?: "Something went wrong.")
+                }
+                endSpeech()
+            }
         }
     }
 
-    private fun onReply(said: String, result: Result<String>) {
-        if (!active) return
-        result.onSuccess { raw ->
-            val reply = Replies.parse(raw)
-            history.add("user" to said)
-            if (reply.text.isNotEmpty()) history.add("assistant" to reply.text)
-            if (reply.actions.isNotEmpty()) phone.runServerActions(reply.actions)
-            val speech = Replies.forSpeech(reply.text).ifBlank { "Done." }
-            onStatus("Assistant: ${reply.text.take(200)}")
-            // After opening an app or a call, stop listening so it doesn't hear the call.
-            val again = prefs.keepTalking && reply.actions.isEmpty()
-            say(speech) { if (again) { beep(); main.postDelayed({ listen() }, 250) } else finish() }
-        }.onFailure { e ->
-            val msg = if (e is AssistantException) e.message else "I couldn't reach your assistant. Check the internet connection."
-            say(msg ?: "Something went wrong.") { finish() }
-        }
+    // ---- Speaking ----
+
+    /** Starts a new spoken answer; [then] runs once it has all been said. */
+    private fun beginSpeech(then: () -> Unit) {
+        tts?.stop()
+        main.removeCallbacks(safety)
+        waiting.clear()
+        lastQueued = null
+        lastDone = null
+        speechEnded = false
+        queuedChars = 0
+        afterSpeech = then
     }
 
-    /** Speaks [text], then runs [then] once (even if speech fails). */
-    private fun say(text: String, then: () -> Unit) {
-        var called = false
-        val once: () -> Unit = { if (!called) { called = true; then() } }
+    private fun enqueue(text: String) {
+        if (text.isBlank()) return
         val engine = tts
-        if (engine == null) return once()
-        if (!ttsReady) {
-            pendingSpeech = { if (ttsReady) say(text, then) else once() }
+        if (!ttsReady || engine == null) {
+            if (!ttsFailed) waiting.add(text)
             return
         }
-        prefs.language.takeIf { it.isNotEmpty() }?.let { tag ->
-            val loc = Locale.forLanguageTag(tag)
-            if (engine.isLanguageAvailable(loc) >= TextToSpeech.LANG_AVAILABLE) engine.language = loc
+        if (lastQueued == null) {
+            prefs.language.takeIf { it.isNotEmpty() }?.let { tag ->
+                val loc = Locale.forLanguageTag(tag)
+                if (engine.isLanguageAvailable(loc) >= TextToSpeech.LANG_AVAILABLE) engine.language = loc
+            }
         }
         val id = "u${++utterance}"
-        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { if (utteranceId == id) main.post { once() } }
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { if (utteranceId == id) main.post { once() } }
-            override fun onError(utteranceId: String?, errorCode: Int) { if (utteranceId == id) main.post { once() } }
-        })
-        engine.speak(text.take(TextToSpeech.getMaxSpeechInputLength() - 1), TextToSpeech.QUEUE_FLUSH, null, id)
+        lastQueued = id
+        queuedChars += text.length
+        engine.speak(text.take(TextToSpeech.getMaxSpeechInputLength() - 1), TextToSpeech.QUEUE_ADD, null, id)
+    }
+
+    /** No more text is coming for this answer. */
+    private fun endSpeech() {
+        speechEnded = true
+        if (waiting.isNotEmpty()) return // waits for the speech engine to start
+        if (lastQueued == null || lastQueued == lastDone) return runAfterSpeech()
         // Safety net in case the speech engine never reports back.
-        main.postDelayed({ once() }, 4_000L + text.length * 90L)
+        main.postDelayed(safety, 4_000L + queuedChars * 90L)
+    }
+
+    private fun utteranceDone(id: String?) {
+        lastDone = id
+        if (speechEnded && id != null && id == lastQueued) runAfterSpeech()
+    }
+
+    private fun runAfterSpeech() {
+        main.removeCallbacks(safety)
+        val next = afterSpeech
+        afterSpeech = null
+        next?.invoke()
+    }
+
+    /** Says one thing, then runs [then]. */
+    private fun say(text: String, then: () -> Unit) {
+        beginSpeech(then)
+        enqueue(text)
+        endSpeech()
     }
 
     private fun beep() {
@@ -203,6 +275,8 @@ class Conversation(
 
     fun shutdown() {
         active = false
+        afterSpeech = null
+        main.removeCallbacks(safety)
         recognizer?.destroy()
         recognizer = null
         tts?.shutdown()

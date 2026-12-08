@@ -50,6 +50,7 @@ class ListenService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 prefs.enabled = false
+                Watchdog.cancel(this)
                 stopEverything()
                 stopSelf()
                 return START_NOT_STICKY
@@ -57,13 +58,17 @@ class ListenService : Service() {
         }
 
         if (!goForeground()) {
-            // Android didn't allow starting the microphone from the background
-            // (for example right after a restart): ask for one tap instead.
-            askToStart(this)
+            // Android doesn't let a background app turn the microphone on (for
+            // example after it was closed or the phone restarted). Bring up an
+            // invisible screen for a moment, which is allowed to start it.
             stopSelf()
+            val app = applicationContext
+            Handler(Looper.getMainLooper()).postDelayed({ revive(app) }, 300)
             return START_NOT_STICKY
         }
         running = true
+        Watchdog.schedule(this)
+        getSystemService(NotificationManager::class.java)!!.cancel(Notifications.START_ID)
 
         if (!loadDetector()) {
             setStatus("Choose a wake word file in the app first.")
@@ -268,6 +273,12 @@ class ListenService : Service() {
         stopListening()
     }
 
+    /** Swiped away from recent apps: make sure listening comes back if Android stops us. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (prefs.enabled) Watchdog.schedule(this, 2_000)
+    }
+
     override fun onDestroy() {
         stopEverything()
         conversation?.shutdown()
@@ -297,6 +308,28 @@ class ListenService : Service() {
 
         fun stop(context: Context) {
             context.startService(Intent(context, ListenService::class.java).setAction(ACTION_STOP))
+        }
+
+        /**
+         * Turns listening back on from the background. With "Display over other
+         * apps" allowed, an invisible screen starts it with no tap; otherwise a
+         * notification asks for one tap.
+         */
+        fun revive(context: Context) {
+            if (!Prefs(context).enabled || running) return
+            if (android.provider.Settings.canDrawOverlays(context)) {
+                try {
+                    context.startActivity(
+                        Intent(context, WakeUpActivity::class.java).addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION,
+                        ),
+                    )
+                    return
+                } catch (e: Exception) {
+                    Log.w(TAG, "Couldn't start the wake-up screen", e)
+                }
+            }
+            askToStart(context)
         }
 
         /** Notification asking for one tap to turn listening back on. */

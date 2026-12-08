@@ -13,9 +13,9 @@ class BootReceiver : BroadcastReceiver() {
         try {
             ListenService.start(context)
         } catch (e: Exception) {
-            // Android 14+ doesn't let apps turn on the microphone by themselves after a restart.
+            // Android 14+ doesn't let apps turn on the microphone from the background.
             Log.w("BootReceiver", "Can't start listening without a tap", e)
-            ListenService.askToStart(context)
+            ListenService.revive(context)
         }
     }
 }

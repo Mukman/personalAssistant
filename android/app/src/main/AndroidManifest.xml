@@ -67,6 +67,19 @@
             </intent-filter>
         </activity>
 
+        <!-- Invisible: turns listening back on by itself after the app was closed. -->
+        <activity
+            android:name=".WakeUpActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="com.mukman.assistant.wakeup"
+            android:theme="@style/Transparent" />
+
+        <receiver
+            android:name=".Watchdog"
+            android:exported="false" />
+
         <service
             android:name=".ListenService"
             android:exported="false"

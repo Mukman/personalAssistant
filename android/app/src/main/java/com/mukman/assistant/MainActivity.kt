@@ -100,7 +100,7 @@ class MainActivity : Activity() {
         permissionRow(root, "Contacts and phone calls (to call people by name)", ::hasContacts) {
             requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE), REQ_CONTACTS)
         }
-        permissionRow(root, "Display over other apps (to open apps for you)", ::hasOverlay) {
+        permissionRow(root, "Display over other apps (to open apps, and to turn back on by itself)", ::hasOverlay) {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         }
         permissionRow(root, "Battery: Unrestricted (keeps listening with the screen off)", ::hasBattery) {

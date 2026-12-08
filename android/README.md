@@ -11,7 +11,7 @@ reminders, to-dos, jobs, web search). Everything is free.
 ## What it can do
 
 - **Wake word, hands-free**: say "Hey Jarvis" (or Alexa, Hey Mycroft, Hey Rhasspy, or your own word).
-- **Talk**: ask anything; the answer is spoken. Follow-up questions work without the wake word.
+- **Talk**: ask anything; the answer is spoken sentence by sentence while it's still being written, and kept short for voice. Follow-up questions work without the wake word.
 - **Open any app**: "open WhatsApp", "open Camera", "open Settings", "ዋትስአፕ ክፈት".
   Unlike the web app, this can open *every* installed app.
 - **Call people from your phone's contacts**: "call Abebe", "ለአበበ ደውል". With the
@@ -47,10 +47,14 @@ sleeping apps** → add Assistant. **Xiaomi/Tecno/Infinix/Oppo** phones: in the 
 page, turn on **Autostart** and set battery to **No restrictions**. Otherwise these phones
 stop background apps no matter what. See https://dontkillmyapp.com for your phone.
 
-### After the phone restarts
+### After you close the app or restart the phone
 
-Android 14 and newer don't let any app turn the microphone on by itself after a restart.
-You'll get a notification **"Tap to turn on wake-word listening"**: one tap and it's back.
+Android doesn't let an app turn the microphone back on from the background. With
+**Display over other apps** allowed, the app gets around this by itself: if the phone stops
+it (for example when you swipe it away from recent apps, or after a restart), it flashes an
+invisible screen for a moment and starts listening again, with no tap. It also checks every
+15 minutes. Without that permission you get a notification
+**"Tap to turn on wake-word listening"** instead.
 
 ### Updating
 
