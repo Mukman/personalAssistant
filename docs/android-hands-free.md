@@ -1,5 +1,7 @@
 # Talk to your assistant hands-free on Android
 
+> **Want it always listening, like "Hey Siri"?** Install the free Android app instead: it hears a wake word ("Hey Jarvis") with the screen off and while you use other apps. See [android/README.md](../android/README.md). The steps below are for the web app.
+
 Goal: say a few words (or press one button) and start talking to your assistant, like a phone call, without tapping around. Everything here is free.
 
 Your talk link is:
