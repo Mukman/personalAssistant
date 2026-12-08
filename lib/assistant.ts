@@ -36,6 +36,8 @@ export interface AskOptions {
   /** Telegram chat id (for reminders). */
   chatId?: string;
   attachments?: Attachment[];
+  /** The reply will be read aloud (Android app): keep it short and plain. */
+  voice?: boolean;
 }
 
 async function systemPrompt(profile: Profile, options: AskOptions): Promise<string> {
@@ -70,6 +72,9 @@ async function systemPrompt(profile: Profile, options: AskOptions): Promise<stri
     "When the user asks where a place is or wants a map/location, use find_place and include the Google Maps link as a plain URL.",
     "When the user shares something worth remembering long-term, save it with save_memory without asking. After using a tool, confirm briefly what you did (for reminders, say the local time).",
     "The user may send photos, PDFs, documents or voice messages. For voice messages, answer what was said (don't just transcribe unless asked).",
+    options.voice
+      ? "The user is talking to you by voice and hears your reply read aloud. Answer in one to three short, natural spoken sentences unless they ask for detail. No markdown, lists, tables, emoji or URLs; say numbers and times the way people say them."
+      : "",
     memories,
     summary ? `Summary of your earlier conversation with the user (older messages no longer shown):\n${summary}` : "",
   ]

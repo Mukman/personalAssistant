@@ -28,7 +28,7 @@ export async function POST(req: Request): Promise<Response> {
     return Response.json({ error: "Wrong password." }, { status: 401 });
   }
 
-  let body: { message?: unknown; history?: unknown; attachments?: unknown };
+  let body: { message?: unknown; history?: unknown; attachments?: unknown; voice?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -45,7 +45,7 @@ export async function POST(req: Request): Promise<Response> {
 
   // Start the reply first, so errors (busy model, bad key) come back as a
   // normal error message instead of a broken stream.
-  const pieces = askStream(sanitizeHistory(body.history), message, { channel: "web", attachments });
+  const pieces = askStream(sanitizeHistory(body.history), message, { channel: "web", attachments, voice: body.voice === true });
   let first: IteratorResult<string>;
   try {
     first = await pieces.next();
