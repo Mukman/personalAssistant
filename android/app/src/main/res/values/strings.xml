@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Assistant</string>
+    <string name="talk_label">Talk to assistant</string>
+    <string name="tile_label">Wake word</string>
+</resources>
